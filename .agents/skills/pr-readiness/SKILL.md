@@ -91,13 +91,15 @@ request is not proof of rate limiting, and missing output is not a clean review.
    feedback is addressed, required conversations are resolved, and all other
    hard gates below pass. Unpushed fixes are local readiness only.
 
-A clean independent Codex review satisfies the reviewer fallback; do not wait
-for another optional CodeRabbit run. It cannot satisfy a CodeRabbit-specific
-required check or approval enforced by branch protection or repository policy.
-Report that remaining gate rather than bypassing it or claiming merge readiness.
-Otherwise, announce "merge ready" to the user with the verified PR head SHA and
-state that Codex review replaced rate-limited CodeRabbit. This does not authorize
-posting a remote comment or performing the merge.
+A clean independent Codex review (or an independent PR review when `codex` is
+unavailable locally) satisfies the reviewer fallback; do not wait for another
+optional CodeRabbit run. It cannot satisfy a CodeRabbit-specific required check
+or approval enforced by branch protection or repository policy. Report that
+remaining gate rather than bypassing it or claiming merge readiness. Otherwise,
+announce "merge ready" to the user with the verified PR head SHA and state which
+completed review (Codex review or the independent PR reviewer) replaced
+rate-limited CodeRabbit. This does not authorize posting a remote comment or
+performing the merge.
 
 ## Hard gates
 

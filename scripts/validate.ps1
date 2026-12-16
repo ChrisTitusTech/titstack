@@ -426,7 +426,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
         $trackedFiles = @(& git -C $repoRoot ls-files)
         $badTracked = @(
             $trackedFiles | Where-Object {
-                $_ -cmatch '(^|/)(auth\.json|history\.jsonl|installation_id|.*\.sqlite(-shm|-wal)?)$'
+                $_ -imatch '(^|/)(auth\.json|history\.jsonl|installation_id|.*\.sqlite(-shm|-wal)?)$'
             }
         )
         if ($badTracked.Count -gt 0) {
