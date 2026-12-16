@@ -168,9 +168,11 @@ The reusable workflow separates planning from pull-request readiness:
 - `$ai-project-manager` reads or creates `AGENTS.md`, `SPEC.md`, `ROADMAP.md`,
   and `TASKS.md`, pauses at plan-approval boundaries, and executes one
   reviewable phase at a time.
-- `$pr-readiness` validates the final diff and selects built-in Codex review
-  for uncommitted work, the actual target branch, or a commit. It resolves
-  actionable findings, records manual testing, and verifies CI before merge.
+- `$pr-readiness` validates the final diff and runs local review (`coderabbit`
+  CLI first, falling back to `agy` CLI / independent review subagent or `codex`
+  CLI) for uncommitted work, the actual target branch, or a commit. It resolves
+  actionable findings, records manual testing, verifies CI before merge, and
+  supports full local-to-hosted review loops.
 - Completed changes are committed in validated batches under the global
   instructions. Pushes and pull requests still require authorization.
 

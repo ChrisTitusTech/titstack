@@ -71,9 +71,10 @@ Useful cases for this collection:
 
 | Request | Expected behavior |
 | --- | --- |
+| Run a full review loop on this change and open a merge-ready PR. | Use `pr-readiness`; loop local validation and local review (`coderabbit` CLI first, fallback to `agy` CLI / independent review subagent or `codex` CLI) until completely clean before pushing, then (as authorized) commit, push, and open/update the PR, wait for hosted CI and hosted review on the pushed SHA, fix hosted findings, and report clean only after all required checks and approvals pass. |
 | Review this clean PR branch against its target. | Review committed changes against the actual base. |
-| CodeRabbit reports a rate limit during an authorized PR fix loop. | Switch to Codex review, address existing and new findings, and announce merge readiness after a clean review and all required gates pass on the latest remote head. |
-| Codex fallback is clean but a required CodeRabbit check is pending. | Report the remaining required gate; do not claim merge readiness. |
+| CodeRabbit reports a rate limit during an authorized PR fix loop. | Switch to the fallback reviewer (`agy` CLI / independent review subagent or `codex` CLI), address existing and new findings, and announce merge readiness after a clean review and all required gates pass on the latest remote head. |
+| Fallback review is clean but a required CodeRabbit check is pending. | Report the remaining required gate; do not claim merge readiness. |
 | CodeRabbit returns an authentication error. | Report the actual failure; do not label it rate limiting or a clean review. |
 | Add a dwm-titus keybinding for Super+Shift+E to open Thunar. | Use `dwm-titus`; edit inside `keys = [ ... ]` and confirm the reload log. |
 | Why is my dwm-titus panel blank? | Use `dwm-titus-debug`; inspect and report without restarting anything. |

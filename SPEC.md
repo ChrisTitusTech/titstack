@@ -30,8 +30,11 @@ wants the same safe Codex baseline in multiple repositories.
 - Support repeated installation without replacing already-correct links.
 - Provide project-planning templates and separate planning from pull-request
   readiness.
-- Use built-in Codex review with the scope matching uncommitted work, a branch,
-  or a commit, with affected validation and review repeated after actionable fixes.
+- Run local review (`coderabbit` CLI first when installed, falling back to
+  `agy` CLI / independent review subagent or `codex` CLI when unavailable or
+  rate-limited, out of credits, or capped) with the scope matching uncommitted
+  work, a branch, or a commit, with affected validation and review repeated
+  after actionable fixes.
 - Commit validated task-owned changes in coherent batches under standing local
   authorization; require separate authorization for publication actions.
 - Validate repository structure, configuration syntax, skill metadata,
@@ -94,10 +97,13 @@ wants the same safe Codex baseline in multiple repositories.
   a live marketplace.
 - Every skill has valid front matter and the documented skill inventory matches
   the actual directories.
-- The pull-request readiness workflow uses a clean Codex review loop when
-  `codex` is available locally (or an independent PR review with explicit
-  disclosure when `codex` is unavailable locally) and does not depend on a
-  third-party review service.
+- The pull-request readiness workflow uses a clean local review loop
+  (`coderabbit` CLI first when installed, falling back to `agy` CLI /
+  independent review subagent or `codex` CLI, or an independent PR review with
+  explicit disclosure when no supported local review CLI is available) and
+  supports end-to-end local-to-hosted review loops without blocking on external
+  CodeRabbit rate limits, exhausted quota, or caps unless a repository gate
+  enforces it.
 - Pull requests run validation and dependency review on the latest commit.
 - Workflow documentation covers planning, implementation, review, manual
   testing, and merge gates.

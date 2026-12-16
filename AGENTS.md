@@ -78,17 +78,22 @@ Read only the documents needed for the task:
   installer behavior. Windows installer behavior is covered by
   `./scripts/test-install.ps1` (and `./scripts/validate.ps1 -RequireSymlinks`
   in CI).
-- After the complete local gate passes for a non-trivial change, run
-  `codex review --uncommitted` when `codex` is installed. Verify every finding
-  against the current diff, fix only actionable defects, rerun affected
+- After the complete local gate passes for a non-trivial change, run local
+  review (`coderabbit` CLI first when installed, verifying `authenticated: true`
+  and treating unauthenticated status or auth errors as a readiness blocker;
+  falling back to `agy` CLI / independent review subagent or `codex` CLI with
+  the matching scope only when `coderabbit` CLI is not installed or explicitly
+  reports rate limiting, exhausted quota, out of credits, or a review cap). Verify every
+  finding against the current diff, fix only actionable defects, rerun affected
   validation, and repeat the review until no actionable findings remain.
 - When the active task is itself a code review, inspect the changes and report
-  findings directly. Never invoke a nested `codex review` from review mode.
-- When `codex` is installed, treat a failed Codex review as an explicit
-  readiness blocker. When `codex` is unavailable in the local environment,
-  record the skipped local Codex review in the pull request evidence and
-  complete an independent review on the pull request before merge. Do not
-  silently substitute an unrequested third-party review CLI.
+  findings directly. Never invoke a nested review from review mode.
+- When a selected local review CLI fails (other than an explicit rate-limit or
+  credit-cap fallback), treat it as an explicit readiness blocker. When no
+  supported local review CLI is available, run an independent review subagent
+  when available, record the skipped local review CLI in the pull request
+  evidence, and complete an independent review on the pull request before
+  merge.
 
 ## Maintenance
 
