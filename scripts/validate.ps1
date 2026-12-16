@@ -157,17 +157,17 @@ $pluginsPath = Join-Path $repoRoot 'codex-plugins.txt'
 if (Test-Path -LiteralPath $pluginsPath -PathType Leaf) {
     $pluginLines = @(Get-Content -LiteralPath $pluginsPath)
     $selectorPattern = '^[a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9-]*$'
-    $invalidLines = @($pluginLines | Where-Object { $_ -notmatch $selectorPattern })
+    $invalidLines = @($pluginLines | Where-Object { $_ -cnotmatch $selectorPattern })
     if ($invalidLines.Count -gt 0) {
         Add-ValidationError 'codex-plugins.txt contains an invalid plugin selector'
     }
 
-    $validLines = @($pluginLines | Where-Object { $_ -match $selectorPattern })
+    $validLines = @($pluginLines | Where-Object { $_ -cmatch $selectorPattern })
     if ($validLines.Count -eq 0) {
         Add-ValidationError 'codex-plugins.txt contains no plugins'
     }
 
-    $duplicates = @($pluginLines | Group-Object | Where-Object { $_.Count -gt 1 })
+    $duplicates = @($pluginLines | Group-Object -CaseSensitive | Where-Object { $_.Count -gt 1 })
     if ($duplicates.Count -gt 0) {
         Add-ValidationError 'codex-plugins.txt contains duplicate plugins'
     }
@@ -221,7 +221,7 @@ if ($null -ne $pythonCmd) {
             $removedFeatures = @(
                 $codexFeaturesRaw | ForEach-Object {
                     $parts = ($_ -split '\s+')
-                    if ($parts.Count -ge 2 -and $parts[1] -eq 'removed') { $parts[0] }
+                    if ($parts.Count -ge 2 -and $parts[1] -ceq 'removed') { $parts[0] }
                 }
             )
             $cfgFeaturesRes = Invoke-Python -PythonCommand $pythonCmd -Arguments @(
@@ -231,7 +231,7 @@ if ($null -ne $pythonCmd) {
             )
             foreach ($feature in ($cfgFeaturesRes.Output -split "`r?`n")) {
                 if ([string]::IsNullOrWhiteSpace($feature)) { continue }
-                if ($removedFeatures -contains $feature) {
+                if ($removedFeatures -ccontains $feature) {
                     Add-ValidationError "codex-home/config.toml configures removed feature: $feature"
                 }
             }
@@ -352,22 +352,22 @@ foreach ($skillDir in $skillDirs) {
     }
 
     $lines = @(Get-Content -LiteralPath $skillFile)
-    if ($lines.Count -eq 0 -or $lines[0] -ne '---') {
+    if ($lines.Count -eq 0 -or $lines[0] -cne '---') {
         Add-ValidationError "$relativeSkill has no YAML front matter"
     }
 
-    $nameLine = @($lines | Where-Object { $_ -match '^name: .+' } | Select-Object -First 1)
+    $nameLine = @($lines | Where-Object { $_ -cmatch '^name: .+' } | Select-Object -First 1)
     if ($nameLine.Count -eq 0) {
         Add-ValidationError "$relativeSkill has no name"
     }
     else {
         $skillName = $nameLine[0].Substring(6)
-        if ($skillName -ne $skillDir.Name) {
+        if ($skillName -cne $skillDir.Name) {
             Add-ValidationError "$relativeSkill name does not match its directory"
         }
     }
 
-    if (-not ($lines | Where-Object { $_ -match '^description: .+' })) {
+    if (-not ($lines | Where-Object { $_ -cmatch '^description: .+' })) {
         Add-ValidationError "$relativeSkill has no description"
     }
 
@@ -387,21 +387,21 @@ if (Test-Path -LiteralPath $skillsDocPath -PathType Leaf) {
     $inSection = $false
     $documentedSkills = New-Object System.Collections.Generic.List[string]
     foreach ($line in @(Get-Content -LiteralPath $skillsDocPath)) {
-        if ($line -eq '## Repository skills') {
+        if ($line -ceq '## Repository skills') {
             $inSection = $true
             continue
         }
-        if ($inSection -and $line -match '^## ') {
+        if ($inSection -and $line -cmatch '^## ') {
             break
         }
-        if ($inSection -and $line -match '^- `([^`]+)`$') {
+        if ($inSection -and $line -cmatch '^- `([^`]+)`$') {
             $documentedSkills.Add($Matches[1])
         }
     }
 
-    $sortedDoc = ($documentedSkills | Sort-Object) -join "`n"
-    $sortedActual = ($actualSkills | Sort-Object) -join "`n"
-    if ($sortedDoc -ne $sortedActual) {
+    $sortedDoc = ($documentedSkills | Sort-Object -CaseSensitive) -join "`n"
+    $sortedActual = ($actualSkills | Sort-Object -CaseSensitive) -join "`n"
+    if ($sortedDoc -cne $sortedActual) {
         Add-ValidationError 'docs/SKILLS.md does not match .agents/skills'
     }
 }
@@ -426,7 +426,7 @@ if (Get-Command git -ErrorAction SilentlyContinue) {
         $trackedFiles = @(& git -C $repoRoot ls-files)
         $badTracked = @(
             $trackedFiles | Where-Object {
-                $_ -match '(^|/)(auth\.json|history\.jsonl|installation_id|.*\.sqlite(-shm|-wal)?)$'
+                $_ -cmatch '(^|/)(auth\.json|history\.jsonl|installation_id|.*\.sqlite(-shm|-wal)?)$'
             }
         )
         if ($badTracked.Count -gt 0) {
@@ -446,13 +446,13 @@ if ($codexAvailable) {
     if ($LASTEXITCODE -ne 0) { Add-ValidationError 'invalid codex-home/rules/default.rules' }
 
     try {
-        if (($readOnlyResult | ConvertFrom-Json).decision -ne 'allow') {
+        if (($readOnlyResult | ConvertFrom-Json).decision -cne 'allow') {
             Add-ValidationError 'default rules must allow read-only inspection commands'
         }
-        if (($forbiddenResult | ConvertFrom-Json).decision -ne 'forbidden') {
+        if (($forbiddenResult | ConvertFrom-Json).decision -cne 'forbidden') {
             Add-ValidationError 'default rules must forbid repository deletion'
         }
-        if (($wrapperResult | ConvertFrom-Json).decision -eq 'allow') {
+        if (($wrapperResult | ConvertFrom-Json).decision -ceq 'allow') {
             Add-ValidationError 'default rules must not blanket-allow shell wrappers'
         }
     }
@@ -475,7 +475,11 @@ foreach ($relativePs in @('scripts/install.ps1', 'scripts/test-install.ps1', 'sc
 
 if (Test-WindowsSymlinkSupport) {
     try {
-        & (Join-Path $repoRoot 'scripts/test-install.ps1')
+        $psExe = (Get-Process -Id $PID).Path
+        if (-not $psExe) {
+            $psExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell' }
+        }
+        & $psExe -NoProfile -NonInteractive -File (Join-Path $repoRoot 'scripts/test-install.ps1')
         if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
             Add-ValidationError 'Windows installer integration test failed'
         }

@@ -10,7 +10,7 @@ host_os="$(uname -s)"
 
 python_candidates=(python3 python)
 case "$host_os" in
-MINGW* | MSYS* | CYGWIN*)
+MINGW* | MSYS*)
   python_candidates=("py -3" python3 python)
   ;;
 esac

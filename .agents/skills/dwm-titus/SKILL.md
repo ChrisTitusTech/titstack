@@ -64,9 +64,9 @@ Over SSH, first import `DISPLAY` and `XAUTHORITY` from the running dwm (see
   or `cursor.Xresources`; change the source setting instead.
 - Do not edit `~/.local/share/dwm-titus/scripts/autostart.sh`; installs replace
   it. Use XDG autostart entries.
-- Use `dnf` only. Ask before root changes such as LightDM or Xorg files; use
-  `$linux-sysadmin` for host-level work.
-- Use `$quickshell` for QML work and `$bash-scripting` for shell scripts.
+- Use `dnf` only. Ask before root or host-level changes such as LightDM or Xorg
+  files.
+- Use `$quickshell` for QML work.
 - Do not start Quickshell with a repo-local `--path`; IPC targets the managed
   `~/.config/quickshell/shell.qml` instance.
 - Do not drive the live session with `xdotool type` or `xdotool key`; a held

@@ -52,8 +52,10 @@ default further. No credit-savings benchmark was run during this audit.
 ## October 2026 follow-up
 
 The `python-ai`, `rust-cli`, and `find-skills` skills were removed on
-2026-10-27. Their mentions below record the earlier audit, not the current
-skill inventory.
+2026-10-27, and `autofix`, `bash-scripting`, `code-review`,
+`forgejo-maintainer`, `homelab-admin`, `hugo`, `linux-sysadmin`,
+`podman-operator`, and `wayfinder` were removed on 2026-12-16. Their mentions
+below record the earlier audits, not the current skill inventory.
 
 The [current model guide](https://learn.chatgpt.com/docs/models) recommends
 GPT-6.1 Sol for complex coding and agentic work when available, with Astra for

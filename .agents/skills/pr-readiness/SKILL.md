@@ -83,7 +83,9 @@ request is not proof of rate limiting, and missing output is not a clean review.
    affected validation, and repeat Codex review until a completed review finds
    no actionable issues. Preserve the existing commit, push, and thread-action
    authorization. A review-only request reports findings without applying fixes.
-   A failed, interrupted, or unavailable Codex review remains a blocker.
+   A failed or interrupted Codex review remains a blocker; if `codex` is
+   unavailable locally, record the skipped local Codex review and require an
+   independent PR review before merge instead of claiming merge readiness.
 4. Before announcing merge readiness, confirm the reviewed content is the
    latest remote PR head, required checks and approvals pass, prior actionable
    feedback is addressed, required conversations are resolved, and all other
@@ -103,7 +105,7 @@ Do not report a pull request as ready to merge while any of these remain:
 
 - required CI is failed, pending, missing, or attached to an older commit
 - actionable review feedback is unresolved
-- the Codex review loop or a required independent review is incomplete
+- the local Codex review loop (when `codex` is available locally) or a required independent review is incomplete
 - required manual testing is incomplete or undocumented
 - the branch contains unrelated changes, secrets, debug code, or generated junk
 - planning documents no longer match the implementation
