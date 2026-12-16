@@ -62,7 +62,7 @@ codex
 Invoke a skill when needed:
 
 ```text
-$linux-sysadmin diagnose this service failure
+$pr-readiness validate this branch before opening a PR
 ```
 
 - [Skills and inventory](docs/SKILLS.md)

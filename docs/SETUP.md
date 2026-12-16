@@ -156,7 +156,7 @@ and integrations are not merged automatically.
 Invoke a skill explicitly when needed:
 
 ```text
-$linux-sysadmin diagnose this service failure
+$pr-readiness validate this branch before opening a PR
 ```
 
 Codex can also select skills automatically based on their descriptions.

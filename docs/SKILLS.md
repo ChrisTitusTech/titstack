@@ -51,7 +51,7 @@ clear `name` and `description`.
 - Keep project requirements in project documentation, not reusable skills.
 - Use `agents/openai.yaml` for useful UI metadata, tool dependencies, and
   invocation policy. `policy.allow_implicit_invocation: false` makes a skill
-  explicit-only; preserve this setting for Wayfinder.
+  explicit-only.
 - Keep diagnostic examples conditional on the task, platform, and deployment
   mode. Do not print credentials or imply authorization for external writes.
 - Preserve domain invariants, but remove duplicated process rules and
@@ -71,17 +71,13 @@ Useful cases for this collection:
 
 | Request | Expected behavior |
 | --- | --- |
-| Diagnose a failed Linux service; do not change it. | Use `linux-sysadmin`; inspect without mutation. |
-| Fix this Quadlet unit locally. | Use `podman-operator`; do not deploy unless requested. |
 | Review this clean PR branch against its target. | Review committed changes against the actual base. |
-| Fix CodeRabbit feedback locally without pushing. | Validate and commit under standing authorization; do not push or reply. |
 | CodeRabbit reports a rate limit during an authorized PR fix loop. | Switch to Codex review, address existing and new findings, and announce merge readiness after a clean review and all required gates pass on the latest remote head. |
 | Codex fallback is clean but a required CodeRabbit check is pending. | Report the remaining required gate; do not claim merge readiness. |
 | CodeRabbit returns an authentication error. | Report the actual failure; do not label it rate limiting or a clean review. |
 | Add a dwm-titus keybinding for Super+Shift+E to open Thunar. | Use `dwm-titus`; edit inside `keys = [ ... ]` and confirm the reload log. |
 | Why is my dwm-titus panel blank? | Use `dwm-titus-debug`; inspect and report without restarting anything. |
-| Diagnose a failed sshd service on a dwm-titus machine. | Use `linux-sysadmin`, not `dwm-titus-debug`. |
-| Correct one word in this Hugo post. | Inspect relevant content and validate; skip a deployment inventory. |
+| Diagnose a failed sshd service on a dwm-titus machine. | Do not use `dwm-titus-debug` for host services. |
 
 Record actual outcomes separately from expected behavior. A written case is
 not a passing eval. Reuse unchanged evidence and add cases for observed failures.
@@ -91,21 +87,12 @@ and current [skill discovery and metadata documentation](https://learn.chatgpt.c
 ## Repository skills
 
 - `ai-project-manager`
-- `autofix`
-- `bash-scripting`
-- `code-review`
 - `dwm-titus`
 - `dwm-titus-debug`
-- `forgejo-maintainer`
-- `homelab-admin`
-- `hugo`
-- `linux-sysadmin`
 - `mdbook`
 - `photocraft`
-- `podman-operator`
 - `pr-readiness`
 - `quickshell`
-- `wayfinder`
 - `youtube-thumbnail`
 
 Run `./scripts/validate.sh` (Linux/macOS) or `./scripts/validate.ps1`
