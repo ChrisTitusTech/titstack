@@ -49,8 +49,8 @@ wants the same safe Codex baseline in multiple repositories.
   installation.
 - `codex-plugins.txt` records plugin selectors installed only through the
   explicit plugin option.
-- `scripts/validate.sh` and installer integration tests provide local and CI
-  evidence.
+- `scripts/validate.sh`, `scripts/validate.ps1`, and installer integration
+  tests provide local and CI evidence.
 - `AGENTS.md`, this specification, `ROADMAP.md`, and `TASKS.md` define how the
   repository is maintained.
 
@@ -83,17 +83,21 @@ wants the same safe Codex baseline in multiple repositories.
 
 ## Acceptance criteria
 
-- `./scripts/validate.sh` passes from a clean checkout.
+- `./scripts/validate.sh` (Linux/macOS) and `./scripts/validate.ps1` (Windows)
+  pass from a clean checkout.
 - Linux and macOS installer integration tests verify dry-run safety, backup
   preservation, byte-for-byte existing config preservation, correct links, generated
   GitHub trust entries, and idempotence in isolated temporary directories.
-- Windows CI verifies the equivalent PowerShell installer behavior.
+- Windows CI verifies the full repository validation and PowerShell installer
+  behavior via `./scripts/validate.ps1 -RequireSymlinks`.
 - Installer tests verify plugin opt-in and dry-run behavior without contacting
   a live marketplace.
 - Every skill has valid front matter and the documented skill inventory matches
   the actual directories.
-- The pull-request readiness workflow requires a clean Codex review loop and
-  does not depend on a third-party review service.
+- The pull-request readiness workflow uses a clean Codex review loop when
+  `codex` is available locally (or an independent PR review with explicit
+  disclosure when `codex` is unavailable locally) and does not depend on a
+  third-party review service.
 - Pull requests run validation and dependency review on the latest commit.
 - Workflow documentation covers planning, implementation, review, manual
   testing, and merge gates.

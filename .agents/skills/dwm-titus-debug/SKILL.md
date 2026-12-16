@@ -19,8 +19,9 @@ change itself.
    `dwm-diagnostics` and `dwm-system-health scan-user`.
 3. Classify the layer: dwm config (TOML, `config.h`), Quickshell panel,
    session startup (autostart, user units, portals), X11 or display, a single
-   application, or the host. Route package, SELinux, firewall, and system
-   unit failures to `$linux-sysadmin`, and QML errors to `$quickshell`.
+   application, or the host. Handle package, SELinux, firewall, and system unit
+   failures as host-level checks (read-only during diagnosis), and route QML
+   errors to `$quickshell`.
 4. Gather evidence only for that layer, over the complete relevant time
    window. Compare the user config with the defaults in
    `~/.local/share/dwm-titus/config/` and with recent file mtimes.

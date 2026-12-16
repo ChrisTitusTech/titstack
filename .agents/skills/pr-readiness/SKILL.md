@@ -38,9 +38,11 @@ this skill was loaded after the repository's review gate already passed.
    affected validation, and repeat review of the affected scope until no
    actionable findings remain. Explain verified false positives without
    changing correct code. A review-mode Codex instance must report findings
-   directly and never launch a nested review. If Codex review is unavailable or
-   fails, report it as a readiness blocker instead of substituting a third-party
-   review CLI.
+   directly and never launch a nested review. If `codex` is installed and the
+   review fails, report it as a readiness blocker. If `codex` is unavailable in
+   the local environment, record the skipped local Codex review in the pull
+   request evidence and require an independent review on the pull request before
+   merge instead of silently substituting a third-party review CLI.
 5. Honor standing local-commit authorization in the applicable instructions
    and commit validated, task-owned batches as requested. Local commits do not
    authorize pushes or pull requests; require authorization for those actions.
@@ -81,19 +83,23 @@ request is not proof of rate limiting, and missing output is not a clean review.
    affected validation, and repeat Codex review until a completed review finds
    no actionable issues. Preserve the existing commit, push, and thread-action
    authorization. A review-only request reports findings without applying fixes.
-   A failed, interrupted, or unavailable Codex review remains a blocker.
+   A failed or interrupted Codex review remains a blocker; if `codex` is
+   unavailable locally, record the skipped local Codex review and require an
+   independent PR review before merge instead of claiming merge readiness.
 4. Before announcing merge readiness, confirm the reviewed content is the
    latest remote PR head, required checks and approvals pass, prior actionable
    feedback is addressed, required conversations are resolved, and all other
    hard gates below pass. Unpushed fixes are local readiness only.
 
-A clean independent Codex review satisfies the reviewer fallback; do not wait
-for another optional CodeRabbit run. It cannot satisfy a CodeRabbit-specific
-required check or approval enforced by branch protection or repository policy.
-Report that remaining gate rather than bypassing it or claiming merge readiness.
-Otherwise, announce "merge ready" to the user with the verified PR head SHA and
-state that Codex review replaced rate-limited CodeRabbit. This does not authorize
-posting a remote comment or performing the merge.
+A clean independent Codex review (or an independent PR review when `codex` is
+unavailable locally) satisfies the reviewer fallback; do not wait for another
+optional CodeRabbit run. It cannot satisfy a CodeRabbit-specific required check
+or approval enforced by branch protection or repository policy. Report that
+remaining gate rather than bypassing it or claiming merge readiness. Otherwise,
+announce "merge ready" to the user with the verified PR head SHA and state which
+completed review (Codex review or the independent PR reviewer) replaced
+rate-limited CodeRabbit. This does not authorize posting a remote comment or
+performing the merge.
 
 ## Hard gates
 
@@ -101,7 +107,7 @@ Do not report a pull request as ready to merge while any of these remain:
 
 - required CI is failed, pending, missing, or attached to an older commit
 - actionable review feedback is unresolved
-- the Codex review loop or a required independent review is incomplete
+- the local Codex review loop (when `codex` is available locally) or a required independent review is incomplete
 - required manual testing is incomplete or undocumented
 - the branch contains unrelated changes, secrets, debug code, or generated junk
 - planning documents no longer match the implementation

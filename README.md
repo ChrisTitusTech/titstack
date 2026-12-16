@@ -62,7 +62,7 @@ codex
 Invoke a skill when needed:
 
 ```text
-$linux-sysadmin diagnose this service failure
+$pr-readiness validate this branch before opening a PR
 ```
 
 - [Skills and inventory](docs/SKILLS.md)
@@ -79,6 +79,12 @@ machine-local state.
 
 ```bash
 ./scripts/validate.sh
+```
+
+On Windows PowerShell:
+
+```powershell
+.\scripts\validate.ps1
 ```
 
 For full local validation, install Python 3.11+ (or an older Python with
