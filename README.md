@@ -81,6 +81,12 @@ machine-local state.
 ./scripts/validate.sh
 ```
 
+On Windows PowerShell:
+
+```powershell
+.\scripts\validate.ps1
+```
+
 For full local validation, install Python 3.11+ (or an older Python with
 `tomli`), ShellCheck, and the Codex CLI. Some checks are skipped when optional
 tools are absent. CI also exercises macOS and Windows installers.

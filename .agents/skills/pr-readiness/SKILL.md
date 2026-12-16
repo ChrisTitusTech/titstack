@@ -38,9 +38,11 @@ this skill was loaded after the repository's review gate already passed.
    affected validation, and repeat review of the affected scope until no
    actionable findings remain. Explain verified false positives without
    changing correct code. A review-mode Codex instance must report findings
-   directly and never launch a nested review. If Codex review is unavailable or
-   fails, report it as a readiness blocker instead of substituting a third-party
-   review CLI.
+   directly and never launch a nested review. If `codex` is installed and the
+   review fails, report it as a readiness blocker. If `codex` is unavailable in
+   the local environment, record the skipped local Codex review in the pull
+   request evidence and require an independent review on the pull request before
+   merge instead of silently substituting a third-party review CLI.
 5. Honor standing local-commit authorization in the applicable instructions
    and commit validated, task-owned batches as requested. Local commits do not
    authorize pushes or pull requests; require authorization for those actions.

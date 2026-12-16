@@ -48,8 +48,11 @@
     only when authorized. Create or leave a draft only when the user explicitly
     requests one. If known gates remain, stop before opening the pull request
     and report the blockers.
-14. Require a completed Codex review loop, CI validation, applicable security
-    checks, and a fresh independent review on the latest commit.
+14. Require CI validation, applicable security checks, and a fresh independent
+    review on the latest commit (plus a completed local Codex review loop when
+    `codex` is available locally; if `codex` is unavailable locally, document
+    the skipped local review in the PR evidence and rely on the independent PR
+    review before merge).
 15. Fix or explain every review item, resolve completed threads, and repeat the
     checks after every push.
 16. Complete and document required manual testing on the real target

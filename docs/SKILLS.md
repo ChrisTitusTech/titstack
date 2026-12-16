@@ -108,5 +108,6 @@ and current [skill discovery and metadata documentation](https://learn.chatgpt.c
 - `wayfinder`
 - `youtube-thumbnail`
 
-Run `./scripts/validate.sh` after adding or changing a skill. Validation fails
-when this list and the skill directories drift apart.
+Run `./scripts/validate.sh` (Linux/macOS) or `./scripts/validate.ps1`
+(Windows) after adding or changing a skill. Validation fails when this list and
+the skill directories drift apart.
