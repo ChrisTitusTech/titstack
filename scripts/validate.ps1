@@ -423,14 +423,17 @@ if (Test-Path -LiteralPath $rulesPath -PathType Leaf) {
 if (Get-Command git -ErrorAction SilentlyContinue) {
     & git -C $repoRoot rev-parse --is-inside-work-tree *> $null
     if ($LASTEXITCODE -eq 0) {
-        $trackedFiles = @(& git -C $repoRoot ls-files)
-        $badTracked = @(
-            $trackedFiles | Where-Object {
-                $_ -imatch '(^|/)(auth\.json|history\.jsonl|installation_id|.*\.sqlite(-shm|-wal)?)$'
+        $trackedOutput = @(& git -C $repoRoot ls-files -z)
+        if ($LASTEXITCODE -eq 0) {
+            $trackedFiles = @(($trackedOutput -join "`n") -split "`0" | Where-Object { $_ })
+            $badTracked = @(
+                $trackedFiles | Where-Object {
+                    $_ -imatch '(^|/)(auth\.json|history\.jsonl|installation_id|.*\.sqlite(-shm|-wal)?)$'
+                }
+            )
+            if ($badTracked.Count -gt 0) {
+                Add-ValidationError 'tracked Codex runtime or credential files detected'
             }
-        )
-        if ($badTracked.Count -gt 0) {
-            Add-ValidationError 'tracked Codex runtime or credential files detected'
         }
     }
 }
