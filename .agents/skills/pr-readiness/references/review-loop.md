@@ -102,7 +102,7 @@ review loop):
   is non-empty (for an already committed branch with nothing staged, skip the
   commit).
 - Before pushing, compare the complete branch against its target
-  (`git log <target>..HEAD` and `git diff <target>...HEAD`) to verify there are
+  (`git log -p <target>..HEAD` and `git diff <target>...HEAD`) to verify there are
   no secrets, credentials, debug leftovers, or commits outside the task; if any
   are present, do not push (remove secrets/debug leftovers, move task commits to
   a clean branch, or stop and report them).

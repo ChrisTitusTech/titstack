@@ -160,7 +160,7 @@ report next actions.
    credentials, debug leftovers, or unrelated changes are staged, and commit
    only when `git diff --cached` is non-empty (skip committing on an already
    committed branch with nothing staged). Before pushing, inspect the full
-   branch against its target (`git log <target>..HEAD` and
+   branch against its target (`git log -p <target>..HEAD` and
    `git diff <target>...HEAD`) to verify there are no secrets, credentials,
    debug leftovers, or commits outside the task; if any are present, do not push
    (remove secrets/debug leftovers, move task commits to a clean branch, or stop
