@@ -191,14 +191,14 @@ report next actions.
      and local review using `--base <remote>/<target-branch>` (adding
      `--committed` with CodeRabbit CLI if unrelated dirty tracked files remain
      in the worktree) until clean, inspect all outgoing commit contents
-     (`git log -p --cc @{u}..HEAD` and `git diff <remote>/<target-branch>...HEAD`,
+     (`git log -p --cc '@{u}..HEAD'` and `git diff <remote>/<target-branch>...HEAD`,
      stopping if secrets, debug leftovers, unrelated changes, or incomplete
      coverage occur), and push (when authorized).
    - Batch all verified actionable fixes from the current hosted round together
      (including any failing non-required check causing `UNSTABLE` that reflects
      a PR regression), rerun local validation and local review until clean,
      stage task-owned fixes, inspect `git diff --cached`, commit once, inspect
-     all outgoing commit contents (`git log -p --cc @{u}..HEAD` and
+     all outgoing commit contents (`git log -p --cc '@{u}..HEAD'` and
      `git diff <target>...HEAD`, stopping if secrets, debug leftovers, unrelated
      changes, or incomplete coverage occur), and push once (when authorized). Let CodeRabbit auto-resolve
      fixed threads on the next push. Update the PR description if fixes

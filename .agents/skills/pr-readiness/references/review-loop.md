@@ -188,7 +188,7 @@ on the latest SHA:
    excluded), rerun local validation and local review using
    `--base <remote>/<target-branch>` (adding `--committed` with CodeRabbit CLI
    if unrelated dirty tracked files remain in the worktree) until clean. Before
-   pushing, inspect all outgoing commit contents (`git log -p --cc @{u}..HEAD`
+   pushing, inspect all outgoing commit contents (`git log -p --cc '@{u}..HEAD'`
    and `git diff <remote>/<target-branch>...HEAD`; if no upstream is configured,
    use `<remote>/<target-branch>..HEAD`) to verify no secrets, credentials,
    debug leftovers, or unrelated changes are being published; stop if any are
@@ -200,7 +200,7 @@ on the latest SHA:
    verified actionable findings from the current hosted round in one batch,
    rerun local validation and local review on the fix batch until clean, stage
    task-owned fixes, inspect `git diff --cached`, and commit once. Before
-   pushing, inspect all outgoing commit contents (`git log -p --cc @{u}..HEAD`
+   pushing, inspect all outgoing commit contents (`git log -p --cc '@{u}..HEAD'`
    and `git diff <target>...HEAD`; if no upstream is configured, use
    `<target>..HEAD`) to verify no secrets, credentials, debug leftovers, or
    unrelated changes are being published; stop if any are found or coverage
