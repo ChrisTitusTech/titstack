@@ -42,6 +42,9 @@ $codexBackupRoot = Join-Path $codexHome "backups/titstack-$timestamp-$PID"
 $geminiBackupRoot = Join-Path $geminiHome "backups/titstack-$timestamp-$PID"
 $pluginManifest = Join-Path $repoRoot 'codex-plugins.txt'
 $agyPluginsManifest = Join-Path $repoRoot 'antigravity-home/plugins.txt'
+$agyCliInstallUrl = 'https://antigravity.google/cli/install.ps1'
+$agyGettingStartedUrl = 'https://antigravity.google/docs/getting-started.md'
+$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path (Join-Path $userHome 'AppData') 'Local' }
 $codexConfigSource = Join-Path $repoRoot 'codex-home/config.toml'
 $agySettingsSource = Join-Path $repoRoot 'antigravity-home/settings.json'
 $agyConfigSource = Join-Path $repoRoot 'antigravity-home/config.json'
@@ -450,6 +453,141 @@ function Install-AntigravityPlugins {
     }
 }
 
+function Find-AntigravityCli {
+    $cmd = Get-Command agy -ErrorAction SilentlyContinue
+    if ($cmd) {
+        if ($cmd.Source) { return $cmd.Source }
+        return $cmd.Name
+    }
+
+    $defaultPath = Join-Path (Join-Path (Join-Path $localAppData 'agy') 'bin') 'agy.exe'
+    if (Test-Path -LiteralPath $defaultPath -PathType Leaf) {
+        return $defaultPath
+    }
+
+    return $null
+}
+
+function Find-AntigravityApp {
+    $cmd = Get-Command antigravity -ErrorAction SilentlyContinue
+    if ($cmd) {
+        if ($cmd.Source) { return $cmd.Source }
+        return $cmd.Name
+    }
+
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $candidates.Add((Join-Path (Join-Path (Join-Path $localAppData 'Programs') 'Antigravity') 'Antigravity.exe'))
+    $candidates.Add((Join-Path (Join-Path $localAppData 'Antigravity') 'Antigravity.exe'))
+    if ($env:ProgramFiles) {
+        $candidates.Add((Join-Path (Join-Path $env:ProgramFiles 'Antigravity') 'Antigravity.exe'))
+    }
+    if (${env:ProgramFiles(x86)}) {
+        $candidates.Add((Join-Path (Join-Path ${env:ProgramFiles(x86)} 'Antigravity') 'Antigravity.exe'))
+    }
+
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+
+    return $null
+}
+
+function Get-AntigravityWindowsPlatform {
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) {
+        $env:PROCESSOR_ARCHITEW6432
+    }
+    else {
+        $env:PROCESSOR_ARCHITECTURE
+    }
+
+    switch ($arch) {
+        'AMD64' {
+            return [pscustomobject]@{
+                PlatformDir = 'windows-x64'
+                AssetName   = 'Antigravity-x64.exe'
+            }
+        }
+        'ARM64' {
+            return [pscustomobject]@{
+                PlatformDir = 'windows-arm'
+                AssetName   = 'Antigravity-arm64.exe'
+            }
+        }
+        default {
+            throw "Unsupported architecture for Antigravity App automatic install ($arch); download manually from https://antigravity.google/download"
+        }
+    }
+}
+
+function Install-AntigravityCli {
+    $existingCli = Find-AntigravityCli
+    if ($existingCli) {
+        Write-Output "already installed: Antigravity CLI ($existingCli)"
+        return
+    }
+
+    if ($DryRun) {
+        Write-DryRunCommand "irm '$agyCliInstallUrl' | iex"
+        Write-Output 'would install: Antigravity CLI'
+        return
+    }
+
+    $tempScript = Join-Path ([System.IO.Path]::GetTempPath()) "titstack-agy-cli-install-$([guid]::NewGuid()).ps1"
+    try {
+        Invoke-WebRequest -Uri $agyCliInstallUrl -OutFile $tempScript -UseBasicParsing
+        $global:LASTEXITCODE = 0
+        & $tempScript
+        if ($LASTEXITCODE -ne 0) {
+            throw "Antigravity CLI installer exited with code $LASTEXITCODE"
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $tempScript -Force -ErrorAction SilentlyContinue
+    }
+    Write-Output 'installed: Antigravity CLI'
+}
+
+function Install-AntigravityApp {
+    $existingApp = Find-AntigravityApp
+    if ($existingApp) {
+        Write-Output "already installed: Antigravity App ($existingApp)"
+        return
+    }
+
+    $platform = Get-AntigravityWindowsPlatform
+    if ($DryRun) {
+        Write-DryRunCommand "Fetch latest Antigravity App ($($platform.PlatformDir)/$($platform.AssetName)) from '$agyGettingStartedUrl' and run installer"
+        Write-Output 'would install: Antigravity App'
+        return
+    }
+
+    $response = Invoke-WebRequest -Uri $agyGettingStartedUrl -UseBasicParsing
+    $content = [string] $response.Content
+    $pattern = "https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^)`"'\s]+/$($platform.PlatformDir)/$([regex]::Escape($platform.AssetName))"
+    $match = [regex]::Match($content, $pattern)
+    if (-not $match.Success) {
+        throw "Could not resolve Antigravity App download URL for $($platform.PlatformDir)/$($platform.AssetName) from $agyGettingStartedUrl"
+    }
+    $downloadUrl = $match.Value
+
+    $stagingDir = Join-Path ([System.IO.Path]::GetTempPath()) "titstack-agy-app-$([guid]::NewGuid())"
+    New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+    $installerPath = Join-Path $stagingDir $platform.AssetName
+    try {
+        Invoke-WebRequest -Uri $downloadUrl -OutFile $installerPath -UseBasicParsing
+        $proc = Start-Process -FilePath $installerPath -Wait -PassThru
+        if ($proc -and $null -ne $proc.ExitCode -and $proc.ExitCode -ne 0) {
+            throw "Antigravity App installer exited with code $($proc.ExitCode)"
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Output 'installed: Antigravity App'
+}
+
 # Validate or render all managed config targets before changing any files.
 $codexConfigTarget = Join-Path $codexHome 'config.toml'
 $agySettingsTarget = Join-Path (Join-Path $geminiHome 'antigravity-cli') 'settings.json'
@@ -533,6 +671,9 @@ if ($installAntigravity) {
     if ($needAgyPluginClone -and -not $DryRun -and -not (Get-Command git -ErrorAction SilentlyContinue)) {
         throw 'Git is required to install Antigravity plugins.'
     }
+    if (-not $DryRun -and -not (Find-AntigravityApp)) {
+        [void] (Get-AntigravityWindowsPlatform)
+    }
 }
 
 $trustedProjects = @()
@@ -560,6 +701,8 @@ if ($installCodex) {
 }
 
 if ($installAntigravity) {
+    Install-AntigravityCli
+    Install-AntigravityApp
     Link-ManagedPath (Join-Path $repoRoot 'codex-home/AGENTS.md') (Join-Path $geminiHome 'AGENTS.md')
     Install-ManagedConfig -Content $agySettingsContent -Target $agySettingsTarget -Description 'Antigravity CLI settings'
     Install-ManagedConfig -Content $agyConfigContent -Target $agyConfigTarget -Description 'Antigravity App configuration'

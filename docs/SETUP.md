@@ -5,12 +5,15 @@ Run the commands below from the repository checkout. For a quick start, see
 
 ## Before you install
 
-You need Git and an installed, authenticated Antigravity (App, CLI `agy`, or
-IDE) and/or Codex CLI or desktop app. This repository configures Antigravity and
-Codex; it does not install them or provide model access. Linux and macOS use
-Bash and standard command-line utilities. Windows uses PowerShell and requires
-permission to create symbolic links (enable Developer Mode for installation
-without an administrator terminal).
+You need Git (plus `curl` or `wget` on Linux/macOS if Antigravity needs to be
+downloaded) and, when configuring Codex, an installed Codex CLI or desktop app.
+During Antigravity installation, the installer detects whether the Antigravity
+CLI (`agy`) and Antigravity Desktop App are installed and installs any missing
+binary from the official `antigravity.google` distribution (this repository does
+not install Codex or provide model access). Linux and macOS use Bash and
+standard command-line utilities. Windows uses PowerShell and requires permission
+to create symbolic links (enable Developer Mode for installation without an
+administrator terminal).
 
 Review [Antigravity CLI settings](../antigravity-home/settings.json),
 [Antigravity App defaults](../antigravity-home/config.json),

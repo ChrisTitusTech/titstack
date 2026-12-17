@@ -10,6 +10,7 @@ test_user_home="$task_test_root/user home"
 test_github_repo="$test_user_home/github/nested/project"
 python_cmd=""
 python_seen=0
+cleanup_macos_app=false
 
 for candidate in python3 python; do
   if ! command -v "$candidate" >/dev/null 2>&1; then
@@ -23,6 +24,9 @@ for candidate in python3 python; do
 done
 
 cleanup() {
+  if "$cleanup_macos_app" && [[ -d "/Applications/Antigravity.app" ]]; then
+    rm -rf -- "/Applications/Antigravity.app"
+  fi
   if [[ -d "$task_test_root" && "$(basename "$task_test_root")" == titstack-install-test.* ]]; then
     rm -rf -- "$task_test_root"
   fi
@@ -62,6 +66,18 @@ if [[ "${1:-}" == "clone" ]]; then
 fi
 EOF
 chmod +x "$fake_bin/git"
+cat >"$fake_bin/agy" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$fake_bin/agy"
+cat >"$fake_bin/antigravity" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+chmod +x "$fake_bin/antigravity"
+mkdir -p "$test_user_home/Applications/Antigravity.app"
+base_path="$PATH"
 export PATH="$fake_bin:$PATH"
 
 mkdir -p "$test_codex_home" "$test_gemini_home/antigravity-cli" "$test_gemini_home/config/plugins/usage-monitor"
@@ -470,5 +486,224 @@ grep -q 'Antigravity plugins directory must be a directory or a link to one' "$t
   fail "invalid Antigravity plugins root did not produce expected diagnostic"
 [[ ! -L "$invalid_plugins_root_gemini/AGENTS.md" && "$(cat "$invalid_plugins_root_gemini/AGENTS.md")" == 'keep gemini instructions' ]] ||
   fail "invalid Antigravity plugins root changed instructions"
+
+# Verify Antigravity CLI and Desktop App detection and automatic installation.
+clean_path=""
+IFS=':' read -r -a path_entries <<<"$base_path"
+for path_entry in "${path_entries[@]}"; do
+  [[ -n "$path_entry" ]] || continue
+  if [[ -x "$path_entry/agy" || -x "$path_entry/antigravity" ]]; then
+    if [[ ! -x "$path_entry/bash" && ! -x "$path_entry/sh" ]]; then
+      continue
+    fi
+  fi
+  if [[ -z "$clean_path" ]]; then
+    clean_path="$path_entry"
+  else
+    clean_path="$clean_path:$path_entry"
+  fi
+done
+
+host_os="$(uname -s)"
+host_arch="$(uname -m)"
+can_test_missing_cli=true
+can_test_missing_app=true
+if PATH="$clean_path" command -v agy >/dev/null 2>&1; then
+  can_test_missing_cli=false
+fi
+if [[ "$host_os" == "Darwin" ]]; then
+  if [[ -d "/Applications/Antigravity.app" ]]; then
+    can_test_missing_app=false
+  fi
+else
+  if PATH="$clean_path" command -v antigravity >/dev/null 2>&1 ||
+    [[ -x "/opt/antigravity/antigravity" || -x "/opt/Antigravity/antigravity" || -x "/opt/Antigravity/Antigravity" ]]; then
+    can_test_missing_app=false
+  fi
+fi
+
+if "$can_test_missing_cli" && "$can_test_missing_app"; then
+  bootstrap_bin="$task_test_root/bootstrap bin"
+  mkdir -p "$bootstrap_bin"
+  cp "$fake_bin/git" "$bootstrap_bin/git"
+
+  case "$host_os:$host_arch" in
+    Linux:x86_64 | Linux:amd64)
+      test_platform_dir="linux-x64"
+      test_asset_name="Antigravity.tar.gz"
+      ;;
+    Linux:arm64 | Linux:aarch64)
+      test_platform_dir="linux-arm"
+      test_asset_name="Antigravity.tar.gz"
+      ;;
+    Darwin:arm64 | Darwin:aarch64)
+      test_platform_dir="darwin-arm"
+      test_asset_name="Antigravity.dmg"
+      ;;
+    Darwin:x86_64 | Darwin:amd64)
+      test_platform_dir="darwin-x64"
+      test_asset_name="Antigravity.dmg"
+      ;;
+    *)
+      test_platform_dir=""
+      test_asset_name=""
+      ;;
+  esac
+
+  if [[ -n "$test_platform_dir" ]]; then
+    test_archive_fixture=""
+    if [[ "$host_os" == "Linux" ]]; then
+      archive_src="$task_test_root/fake-app-src/Antigravity-x64"
+      mkdir -p "$archive_src"
+      cat >"$archive_src/antigravity" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+      chmod +x "$archive_src/antigravity"
+      test_archive_fixture="$task_test_root/fake-Antigravity.tar.gz"
+      tar -czf "$test_archive_fixture" -C "$task_test_root/fake-app-src" Antigravity-x64
+    else
+      test_archive_fixture="$task_test_root/fake-Antigravity.dmg"
+      printf 'fake dmg\n' >"$test_archive_fixture"
+      cat >"$bootstrap_bin/hdiutil" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+action="${1:-}"
+if [[ "$action" == "attach" ]]; then
+  mount_point=""
+  while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "-mountpoint" ]]; then
+      mount_point="${2:-}"
+      shift 2
+      continue
+    fi
+    shift
+  done
+  mkdir -p "$mount_point/Antigravity.app"
+fi
+EOF
+      chmod +x "$bootstrap_bin/hdiutil"
+    fi
+
+    cat >"$bootstrap_bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out_file=""
+url=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -o)
+      out_file="${2:-}"
+      shift 2
+      ;;
+    -*)
+      shift
+      ;;
+    *)
+      url="$1"
+      shift
+      ;;
+  esac
+done
+if [[ -n "${AGY_CURL_TEST_LOG:-}" ]]; then
+  printf '%s\n' "$url" >>"$AGY_CURL_TEST_LOG"
+fi
+case "$url" in
+  https://antigravity.google/cli/install.sh)
+    cat >"$out_file" <<'CLI_EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+mkdir -p "$HOME/.local/bin"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$HOME/.local/bin/agy"
+chmod +x "$HOME/.local/bin/agy"
+CLI_EOF
+    ;;
+  https://antigravity.google/docs/getting-started.md)
+    printf '[Download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.99.0-12345/%s/%s)\n' \
+      "$AGY_TEST_PLATFORM_DIR" "$AGY_TEST_ASSET_NAME" >"$out_file"
+    ;;
+  https://storage.googleapis.com/antigravity-public/antigravity-hub/*)
+    cp "$AGY_TEST_ARCHIVE_FIXTURE" "$out_file"
+    ;;
+  *)
+    printf 'unexpected curl url: %s\n' "$url" >&2
+    exit 1
+    ;;
+esac
+EOF
+    chmod +x "$bootstrap_bin/curl"
+
+    missing_home="$task_test_root/missing home"
+    missing_codex="$task_test_root/missing codex"
+    missing_gemini="$task_test_root/missing gemini"
+    missing_agents="$task_test_root/missing agents"
+    mkdir -p "$missing_home"
+    bootstrap_path="$bootstrap_bin:$clean_path"
+
+    # Dry-run reports missing CLI and App without downloading anything.
+    dry_curl_log="$task_test_root/dry-curl.log"
+    dry_bootstrap_out="$(
+      PATH="$bootstrap_path" HOME="$missing_home" \
+        CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
+        AGY_CURL_TEST_LOG="$dry_curl_log" AGY_TEST_PLATFORM_DIR="$test_platform_dir" \
+        AGY_TEST_ASSET_NAME="$test_asset_name" AGY_TEST_ARCHIVE_FIXTURE="$test_archive_fixture" \
+        "$repo_root/scripts/install.sh" --dry-run --antigravity
+    )"
+    grep -Fq 'would install: Antigravity CLI' <<<"$dry_bootstrap_out" ||
+      fail "dry-run did not report missing Antigravity CLI"
+    grep -Fq 'would install: Antigravity App' <<<"$dry_bootstrap_out" ||
+      fail "dry-run did not report missing Antigravity App"
+    [[ ! -e "$dry_curl_log" ]] ||
+      fail "dry-run invoked curl for Antigravity installation"
+
+    # --codex must not check or install Antigravity CLI or App.
+    codex_curl_log="$task_test_root/codex-curl.log"
+    PATH="$bootstrap_path" HOME="$missing_home" \
+      CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
+      AGY_CURL_TEST_LOG="$codex_curl_log" \
+      "$repo_root/scripts/install.sh" --codex >/dev/null
+    [[ ! -e "$codex_curl_log" ]] ||
+      fail "--codex invoked curl for Antigravity installation"
+
+    # Real --antigravity install installs both CLI and Desktop App when missing.
+    install_curl_log="$task_test_root/install-curl.log"
+    if [[ "$host_os" == "Darwin" && -w "/Applications" ]]; then
+      cleanup_macos_app=true
+    fi
+    PATH="$bootstrap_path" HOME="$missing_home" \
+      CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
+      AGY_CURL_TEST_LOG="$install_curl_log" AGY_TEST_PLATFORM_DIR="$test_platform_dir" \
+      AGY_TEST_ASSET_NAME="$test_asset_name" AGY_TEST_ARCHIVE_FIXTURE="$test_archive_fixture" \
+      "$repo_root/scripts/install.sh" --antigravity >/dev/null
+    [[ -x "$missing_home/.local/bin/agy" ]] ||
+      fail "installer did not install missing Antigravity CLI"
+    if [[ "$host_os" == "Linux" ]]; then
+      [[ -x "$missing_home/.local/share/antigravity/antigravity" ]] ||
+        fail "installer did not extract Antigravity App on Linux"
+      assert_link "$missing_home/.local/bin/antigravity" "$missing_home/.local/share/antigravity/antigravity"
+      [[ -f "$missing_home/.local/share/applications/antigravity.desktop" ]] ||
+        fail "installer did not create Antigravity desktop entry on Linux"
+    fi
+    grep -Fqx 'https://antigravity.google/cli/install.sh' "$install_curl_log" ||
+      fail "installer did not fetch Antigravity CLI install script"
+    grep -Fqx 'https://antigravity.google/docs/getting-started.md' "$install_curl_log" ||
+      fail "installer did not fetch getting-started doc for Antigravity App"
+
+    # Repeat install detects both CLI and App and skips downloads.
+    repeat_curl_log="$task_test_root/repeat-curl.log"
+    repeat_bootstrap_out="$(
+      PATH="$bootstrap_path" HOME="$missing_home" \
+        CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
+        AGY_CURL_TEST_LOG="$repeat_curl_log" \
+        "$repo_root/scripts/install.sh" --antigravity
+    )"
+    [[ ! -e "$repeat_curl_log" ]] ||
+      fail "repeat install downloaded Antigravity again after it was installed"
+    grep -Fq 'already installed: Antigravity CLI' <<<"$repeat_bootstrap_out" ||
+      fail "repeat install did not report already-installed Antigravity CLI"
+    grep -Fq 'already installed: Antigravity App' <<<"$repeat_bootstrap_out" ||
+      fail "repeat install did not report already-installed Antigravity App"
+  fi
+fi
 
 printf 'installer integration test passed\n'

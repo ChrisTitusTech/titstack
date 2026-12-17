@@ -50,6 +50,8 @@ codex_backup_root="$codex_home/backups/titstack-$timestamp-$$"
 gemini_backup_root="$gemini_home/backups/titstack-$timestamp-$$"
 plugin_manifest="$repo_root/codex-plugins.txt"
 agy_plugins_manifest="$repo_root/antigravity-home/plugins.txt"
+agy_cli_install_url="https://antigravity.google/cli/install.sh"
+agy_getting_started_url="https://antigravity.google/docs/getting-started.md"
 codex_config_source="$repo_root/codex-home/config.toml"
 agy_settings_source="$repo_root/antigravity-home/settings.json"
 agy_config_source="$repo_root/antigravity-home/config.json"
@@ -58,6 +60,9 @@ rendered_codex_config=""
 rendered_agy_settings=""
 agy_plugin_staging_dir=""
 agy_plugin_lock_path=""
+agy_cli_installer_script=""
+agy_app_staging_dir=""
+agy_app_mount_dir=""
 
 if "$install_plugins"; then
   if [[ ! -f "$plugin_manifest" ]]; then
@@ -99,6 +104,17 @@ cleanup() {
   fi
   if [[ -n "$agy_plugin_staging_dir" && -d "$agy_plugin_staging_dir" ]]; then
     rm -rf -- "$agy_plugin_staging_dir"
+  fi
+  if [[ -n "$agy_cli_installer_script" && -f "$agy_cli_installer_script" ]]; then
+    rm -f -- "$agy_cli_installer_script"
+  fi
+  if [[ -n "$agy_app_mount_dir" && -d "$agy_app_mount_dir" ]]; then
+    if command -v hdiutil >/dev/null 2>&1; then
+      hdiutil detach "$agy_app_mount_dir" -quiet 2>/dev/null || true
+    fi
+  fi
+  if [[ -n "$agy_app_staging_dir" && -d "$agy_app_staging_dir" ]]; then
+    rm -rf -- "$agy_app_staging_dir"
   fi
   release_plugin_lock
 }
@@ -478,6 +494,245 @@ install_antigravity_plugins() {
   done
 }
 
+fetch_url() {
+  local url="$1"
+  local destination="$2"
+
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -o "$destination" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$destination" "$url"
+  else
+    printf 'error: curl or wget is required to download %s\n' "$url" >&2
+    exit 1
+  fi
+}
+
+detect_antigravity_cli() {
+  local detected=""
+
+  if detected="$(command -v agy 2>/dev/null)"; then
+    printf '%s\n' "$detected"
+    return 0
+  fi
+
+  if [[ -x "$HOME/.local/bin/agy" ]]; then
+    printf '%s\n' "$HOME/.local/bin/agy"
+    return 0
+  fi
+
+  return 1
+}
+
+detect_antigravity_app() {
+  local host_os
+  local detected=""
+  local candidate
+
+  host_os="$(uname -s)"
+  case "$host_os" in
+    Darwin)
+      for candidate in "/Applications/Antigravity.app" "$HOME/Applications/Antigravity.app"; do
+        if [[ -d "$candidate" ]]; then
+          printf '%s\n' "$candidate"
+          return 0
+        fi
+      done
+      ;;
+    Linux)
+      if detected="$(command -v antigravity 2>/dev/null)"; then
+        printf '%s\n' "$detected"
+        return 0
+      fi
+      for candidate in \
+        "$HOME/.local/bin/antigravity" \
+        "$HOME/.local/share/antigravity/antigravity" \
+        "$HOME/.local/share/antigravity/Antigravity" \
+        "/opt/antigravity/antigravity" \
+        "/opt/Antigravity/antigravity" \
+        "/opt/Antigravity/Antigravity"; do
+        if [[ -x "$candidate" ]]; then
+          printf '%s\n' "$candidate"
+          return 0
+        fi
+      done
+      ;;
+  esac
+
+  return 1
+}
+
+resolve_antigravity_app_platform() {
+  local host_os
+  local host_arch
+
+  host_os="$(uname -s)"
+  host_arch="$(uname -m)"
+
+  case "$host_os:$host_arch" in
+    Linux:x86_64 | Linux:amd64)
+      printf 'linux-x64 Antigravity.tar.gz\n'
+      ;;
+    Linux:arm64 | Linux:aarch64)
+      printf 'linux-arm Antigravity.tar.gz\n'
+      ;;
+    Darwin:arm64 | Darwin:aarch64)
+      printf 'darwin-arm Antigravity.dmg\n'
+      ;;
+    Darwin:x86_64 | Darwin:amd64)
+      printf 'darwin-x64 Antigravity.dmg\n'
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+install_antigravity_cli() {
+  local existing_cli=""
+
+  if existing_cli="$(detect_antigravity_cli)"; then
+    printf 'already installed: Antigravity CLI (%s)\n' "$existing_cli"
+    return
+  fi
+
+  if "$dry_run"; then
+    printf '+ curl -fsSL %q | bash\n' "$agy_cli_install_url"
+    printf 'would install: Antigravity CLI\n'
+    return
+  fi
+
+  agy_cli_installer_script="$(mktemp "${TMPDIR:-/tmp}/titstack-agy-cli-install.XXXXXX")"
+  fetch_url "$agy_cli_install_url" "$agy_cli_installer_script"
+  bash "$agy_cli_installer_script"
+  rm -f -- "$agy_cli_installer_script"
+  agy_cli_installer_script=""
+  printf 'installed: Antigravity CLI\n'
+}
+
+install_antigravity_app() {
+  local existing_app=""
+  local host_os
+  local platform_info
+  local platform_dir
+  local asset_name
+  local target_apps_dir
+  local getting_started_doc
+  local download_url
+  local archive_path
+  local extract_dir
+  local extracted_bin=""
+  local candidate
+  local extracted_dir
+  local bin_name
+  local install_dir
+  local desktop_entry
+
+  if existing_app="$(detect_antigravity_app)"; then
+    printf 'already installed: Antigravity App (%s)\n' "$existing_app"
+    return
+  fi
+
+  host_os="$(uname -s)"
+  if ! platform_info="$(resolve_antigravity_app_platform)"; then
+    printf 'error: unsupported platform for Antigravity App automatic install (%s %s); download manually from https://antigravity.google/download\n' \
+      "$host_os" "$(uname -m)" >&2
+    exit 1
+  fi
+  IFS=' ' read -r platform_dir asset_name <<<"$platform_info"
+
+  if "$dry_run"; then
+    if [[ "$host_os" == "Darwin" ]]; then
+      target_apps_dir="/Applications"
+      if [[ ! -w "$target_apps_dir" ]]; then
+        target_apps_dir="$HOME/Applications"
+      fi
+      printf '+ fetch latest Antigravity App (%s/%s) from %s and install to %s/Antigravity.app\n' \
+        "$platform_dir" "$asset_name" "$agy_getting_started_url" "$target_apps_dir"
+    else
+      printf '+ fetch latest Antigravity App (%s/%s) from %s and install to %s\n' \
+        "$platform_dir" "$asset_name" "$agy_getting_started_url" "$HOME/.local/share/antigravity"
+    fi
+    printf 'would install: Antigravity App\n'
+    return
+  fi
+
+  agy_app_staging_dir="$(mktemp -d "${TMPDIR:-/tmp}/titstack-agy-app.XXXXXX")"
+  getting_started_doc="$agy_app_staging_dir/getting-started.md"
+  fetch_url "$agy_getting_started_url" "$getting_started_doc"
+
+  download_url="$(
+    grep -m 1 -Eo "https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^)\"'[:space:]]+/${platform_dir}/${asset_name}" \
+      "$getting_started_doc" || true
+  )"
+  if [[ -z "$download_url" ]]; then
+    printf 'error: could not resolve Antigravity App download URL for %s/%s from %s\n' \
+      "$platform_dir" "$asset_name" "$agy_getting_started_url" >&2
+    exit 1
+  fi
+
+  archive_path="$agy_app_staging_dir/$asset_name"
+  fetch_url "$download_url" "$archive_path"
+
+  if [[ "$host_os" == "Darwin" ]]; then
+    agy_app_mount_dir="$agy_app_staging_dir/mount"
+    mkdir -p "$agy_app_mount_dir"
+    hdiutil attach "$archive_path" -nobrowse -readonly -mountpoint "$agy_app_mount_dir" >/dev/null
+    if [[ ! -d "$agy_app_mount_dir/Antigravity.app" ]]; then
+      printf 'error: Antigravity.app not found in downloaded disk image\n' >&2
+      exit 1
+    fi
+    target_apps_dir="/Applications"
+    if [[ ! -w "$target_apps_dir" ]]; then
+      target_apps_dir="$HOME/Applications"
+      mkdir -p "$target_apps_dir"
+    fi
+    cp -R "$agy_app_mount_dir/Antigravity.app" "$target_apps_dir/Antigravity.app"
+    hdiutil detach "$agy_app_mount_dir" -quiet || true
+    agy_app_mount_dir=""
+    printf 'installed: Antigravity App (%s/Antigravity.app)\n' "$target_apps_dir"
+  else
+    extract_dir="$agy_app_staging_dir/extract"
+    mkdir -p "$extract_dir"
+    tar -xzf "$archive_path" -C "$extract_dir"
+    while IFS= read -r -d '' candidate; do
+      extracted_bin="$candidate"
+      break
+    done < <(find "$extract_dir" -maxdepth 2 -type f \( -name 'antigravity' -o -name 'Antigravity' \) -print0)
+    if [[ -z "$extracted_bin" ]]; then
+      printf 'error: Antigravity executable not found in downloaded archive\n' >&2
+      exit 1
+    fi
+    extracted_dir="$(dirname "$extracted_bin")"
+    bin_name="$(basename "$extracted_bin")"
+    chmod +x "$extracted_bin"
+    install_dir="$HOME/.local/share/antigravity"
+    if [[ -e "$install_dir" || -L "$install_dir" ]]; then
+      printf 'error: Antigravity App target directory already exists without an executable: %s\n' "$install_dir" >&2
+      exit 1
+    fi
+    mkdir -p "$(dirname "$install_dir")" "$HOME/.local/bin" "$HOME/.local/share/applications"
+    mv "$extracted_dir" "$install_dir"
+    ln -sf "$install_dir/$bin_name" "$HOME/.local/bin/antigravity"
+    desktop_entry="$HOME/.local/share/applications/antigravity.desktop"
+    if [[ ! -e "$desktop_entry" && ! -L "$desktop_entry" ]]; then
+      cat >"$desktop_entry" <<EOF
+[Desktop Entry]
+Name=Antigravity
+Comment=Google Antigravity Desktop App
+Exec=$HOME/.local/bin/antigravity %U
+Terminal=false
+Type=Application
+Categories=Development;
+EOF
+    fi
+    printf 'installed: Antigravity App (%s)\n' "$HOME/.local/bin/antigravity"
+  fi
+
+  rm -rf -- "$agy_app_staging_dir"
+  agy_app_staging_dir=""
+}
+
 # Validate or render all managed config targets before changing any files.
 codex_config_target="$codex_home/config.toml"
 agy_settings_target="$gemini_home/antigravity-cli/settings.json"
@@ -542,6 +797,43 @@ if "$install_antigravity"; then
     printf 'error: git is required to install Antigravity plugins\n' >&2
     exit 1
   fi
+  need_agy_cli_install=false
+  need_agy_app_install=false
+  if ! detect_antigravity_cli >/dev/null; then
+    need_agy_cli_install=true
+  fi
+  if ! detect_antigravity_app >/dev/null; then
+    need_agy_app_install=true
+  fi
+  if { "$need_agy_cli_install" || "$need_agy_app_install"; } && ! "$dry_run"; then
+    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+      printf 'error: curl or wget is required to install Antigravity\n' >&2
+      exit 1
+    fi
+    if "$need_agy_app_install"; then
+      if ! resolve_antigravity_app_platform >/dev/null; then
+        printf 'error: unsupported platform for Antigravity App automatic install (%s %s); download manually from https://antigravity.google/download\n' \
+          "$(uname -s)" "$(uname -m)" >&2
+        exit 1
+      fi
+      if [[ "$(uname -s)" == "Darwin" ]]; then
+        if ! command -v hdiutil >/dev/null 2>&1; then
+          printf 'error: hdiutil is required to install Antigravity App on macOS\n' >&2
+          exit 1
+        fi
+      else
+        if ! command -v tar >/dev/null 2>&1; then
+          printf 'error: tar is required to install Antigravity App on Linux\n' >&2
+          exit 1
+        fi
+        if [[ -e "$HOME/.local/share/antigravity" || -L "$HOME/.local/share/antigravity" ]]; then
+          printf 'error: Antigravity App target directory already exists without an executable: %s\n' \
+            "$HOME/.local/share/antigravity" >&2
+          exit 1
+        fi
+      fi
+    fi
+  fi
 fi
 
 if "$need_codex_render" || "$need_agy_render"; then
@@ -568,6 +860,8 @@ if "$install_codex"; then
 fi
 
 if "$install_antigravity"; then
+  install_antigravity_cli
+  install_antigravity_app
   link_managed_path "$repo_root/codex-home/AGENTS.md" "$gemini_home/AGENTS.md"
   install_managed_file "$rendered_agy_settings" "$agy_settings_target" "600"
   install_managed_file "$agy_config_source" "$agy_config_target" "600"
