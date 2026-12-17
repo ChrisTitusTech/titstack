@@ -552,12 +552,24 @@ if "$can_test_missing_cli" && "$can_test_missing_app"; then
     test_archive_fixture=""
     if [[ "$host_os" == "Linux" ]]; then
       archive_src="$task_test_root/fake-app-src/Antigravity-x64"
-      mkdir -p "$archive_src"
+      mkdir -p "$archive_src/resources/app.asar.unpacked"
       cat >"$archive_src/antigravity" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
       chmod +x "$archive_src/antigravity"
+      if [[ -n "$python_cmd" ]]; then
+        "$python_cmd" - "$archive_src/resources/app.asar.unpacked/icon.ico" <<'PY'
+import pathlib
+import struct
+import sys
+
+png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+header = struct.pack("<HHH", 0, 1, 1)
+entry = struct.pack("<BBBBHHII", 0, 0, 0, 0, 1, 32, len(png), 22)
+pathlib.Path(sys.argv[1]).write_bytes(header + entry + png)
+PY
+      fi
       test_archive_fixture="$task_test_root/fake-Antigravity.tar.gz"
       tar -czf "$test_archive_fixture" -C "$task_test_root/fake-app-src" Antigravity-x64
     else
@@ -682,6 +694,12 @@ EOF
         fail "installer did not create Antigravity desktop entry on Linux"
       grep -Fqx "Exec=\"$missing_home/.local/bin/antigravity\" %U" "$missing_home/.local/share/applications/antigravity.desktop" ||
         fail "installer did not quote Exec path in Antigravity desktop entry"
+      if [[ -n "$python_cmd" ]]; then
+        [[ -f "$missing_home/.local/share/icons/hicolor/256x256/apps/antigravity.png" ]] ||
+          fail "installer did not extract Antigravity desktop icon PNG on Linux"
+        grep -Fqx "Icon=$missing_home/.local/share/icons/hicolor/256x256/apps/antigravity.png" "$missing_home/.local/share/applications/antigravity.desktop" ||
+          fail "installer did not set Icon path in Antigravity desktop entry"
+      fi
     else
       [[ -x "$missing_home/Applications/Antigravity.app/Contents/MacOS/Antigravity" ]] ||
         fail "installer did not install Antigravity.app into user Applications on macOS"

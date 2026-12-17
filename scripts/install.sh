@@ -614,8 +614,81 @@ resolve_antigravity_app_platform() {
   esac
 }
 
+escape_desktop_string() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  printf '%s' "$value"
+}
+
+escape_desktop_exec_path() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//\$/\\\$}"
+  value="${value//\`/\\\`}"
+  value="${value//\\/\\\\}"
+  value="${value//%/%%}"
+  printf '%s' "$value"
+}
+
+install_antigravity_desktop_icon() {
+  local install_dir="$1"
+  local ico_path="$install_dir/resources/app.asar.unpacked/icon.ico"
+  local icon_dir="$HOME/.local/share/icons/hicolor/256x256/apps"
+  local png_path="$icon_dir/antigravity.png"
+  local candidate=""
+  local py_cmd=""
+
+  [[ -f "$ico_path" ]] || return 1
+
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      py_cmd="$candidate"
+      break
+    fi
+  done
+
+  if [[ -n "$py_cmd" ]]; then
+    mkdir -p "$icon_dir"
+    if "$py_cmd" - "$ico_path" "$png_path" <<'PY'
+import pathlib
+import struct
+import sys
+
+data = pathlib.Path(sys.argv[1]).read_bytes()
+if len(data) < 6:
+    raise SystemExit(1)
+_, ico_type, count = struct.unpack_from("<HHH", data, 0)
+if ico_type != 1 or count < 1 or len(data) < 6 + count * 16:
+    raise SystemExit(1)
+best = None
+for i in range(count):
+    w, h, _, _, _, _, size, offset = struct.unpack_from("<BBBBHHII", data, 6 + i * 16)
+    end = offset + size
+    if end > len(data):
+        continue
+    chunk = data[offset:end]
+    if chunk.startswith(b"\x89PNG\r\n\x1a\n"):
+        dim = max(w or 256, h or 256)
+        if best is None or dim > best[0]:
+            best = (dim, chunk)
+if best is None:
+    raise SystemExit(1)
+pathlib.Path(sys.argv[2]).write_bytes(best[1])
+PY
+    then
+      printf '%s\n' "$png_path"
+      return 0
+    fi
+  fi
+
+  printf '%s\n' "$ico_path"
+  return 0
+}
+
 install_antigravity_cli() {
   local existing_cli=""
+  local installed_cli=""
 
   if existing_cli="$(detect_antigravity_cli)"; then
     printf 'already installed: Antigravity CLI (%s)\n' "$existing_cli"
@@ -628,12 +701,21 @@ install_antigravity_cli() {
     return
   fi
 
+  if [[ -e "$HOME/.local/bin/agy" || -L "$HOME/.local/bin/agy" ]]; then
+    printf 'error: refusing to replace non-executable %s\n' "$HOME/.local/bin/agy" >&2
+    exit 1
+  fi
+
   agy_cli_installer_script="$(mktemp "${TMPDIR:-/tmp}/titstack-agy-cli-install.XXXXXX")"
   fetch_url "$agy_cli_install_url" "$agy_cli_installer_script"
   bash "$agy_cli_installer_script"
   rm -f -- "$agy_cli_installer_script"
   agy_cli_installer_script=""
-  printf 'installed: Antigravity CLI\n'
+  if ! installed_cli="$(detect_antigravity_cli)"; then
+    printf 'error: Antigravity CLI installer completed but agy was not detected\n' >&2
+    exit 1
+  fi
+  printf 'installed: Antigravity CLI (%s)\n' "$installed_cli"
 }
 
 install_antigravity_app() {
@@ -698,9 +780,10 @@ install_antigravity_app() {
   fetch_url "$download_url" "$archive_path"
 
   if [[ "$host_os" == "Darwin" ]]; then
-    agy_app_mount_dir="$agy_app_staging_dir/mount"
-    mkdir -p "$agy_app_mount_dir"
-    hdiutil attach "$archive_path" -nobrowse -readonly -mountpoint "$agy_app_mount_dir" >/dev/null
+    local mount_dir="$agy_app_staging_dir/mount"
+    mkdir -p "$mount_dir"
+    hdiutil attach "$archive_path" -nobrowse -readonly -mountpoint "$mount_dir" >/dev/null
+    agy_app_mount_dir="$mount_dir"
     if ! is_complete_macos_app_bundle "$agy_app_mount_dir/Antigravity.app"; then
       printf 'error: complete Antigravity.app bundle not found in downloaded disk image\n' >&2
       exit 1
@@ -742,23 +825,42 @@ install_antigravity_app() {
       exit 1
     fi
     mv "$extracted_dir" "$install_dir"
-    ln -s "$install_dir/$bin_name" "$HOME/.local/bin/antigravity"
+    if ! ln -s "$install_dir/$bin_name" "$HOME/.local/bin/antigravity"; then
+      rm -rf -- "$install_dir"
+      printf 'error: failed to create launcher symlink %s\n' "$HOME/.local/bin/antigravity" >&2
+      exit 1
+    fi
+    local icon_path=""
+    if icon_path="$(install_antigravity_desktop_icon "$install_dir")"; then
+      :
+    else
+      icon_path=""
+    fi
     desktop_entry="$HOME/.local/share/applications/antigravity.desktop"
     if [[ ! -e "$desktop_entry" && ! -L "$desktop_entry" ]]; then
-      local escaped_exec_path="$HOME/.local/bin/antigravity"
-      escaped_exec_path="${escaped_exec_path//\\/\\\\}"
-      escaped_exec_path="${escaped_exec_path//\"/\\\"}"
-      escaped_exec_path="${escaped_exec_path//\$/\\\$}"
-      escaped_exec_path="${escaped_exec_path//\`/\\\`}"
-      cat >"$desktop_entry" <<EOF
-[Desktop Entry]
-Name=Antigravity
-Comment=Google Antigravity Desktop App
-Exec="$escaped_exec_path" %U
-Terminal=false
-Type=Application
-Categories=Development;
-EOF
+      local escaped_exec_path
+      local escaped_icon_path=""
+      escaped_exec_path="$(escape_desktop_exec_path "$HOME/.local/bin/antigravity")"
+      if [[ -n "$icon_path" ]]; then
+        escaped_icon_path="$(escape_desktop_string "$icon_path")"
+      fi
+      if ! {
+        printf '[Desktop Entry]\n'
+        printf 'Name=Antigravity\n'
+        printf 'Comment=Google Antigravity Desktop App\n'
+        printf 'Exec="%s" %%U\n' "$escaped_exec_path"
+        if [[ -n "$escaped_icon_path" ]]; then
+          printf 'Icon=%s\n' "$escaped_icon_path"
+        fi
+        printf 'Terminal=false\n'
+        printf 'Type=Application\n'
+        printf 'Categories=Development;\n'
+      } >"$desktop_entry"; then
+        rm -f -- "$desktop_entry" "$HOME/.local/bin/antigravity"
+        rm -rf -- "$install_dir"
+        printf 'error: failed to write desktop entry %s\n' "$desktop_entry" >&2
+        exit 1
+      fi
     fi
     printf 'installed: Antigravity App (%s)\n' "$HOME/.local/bin/antigravity"
   fi
@@ -846,6 +948,10 @@ if "$install_antigravity"; then
       printf 'error: curl or wget is required to install Antigravity\n' >&2
       exit 1
     fi
+    if "$need_agy_cli_install" && { [[ -e "$HOME/.local/bin/agy" || -L "$HOME/.local/bin/agy" ]]; }; then
+      printf 'error: refusing to replace non-executable %s\n' "$HOME/.local/bin/agy" >&2
+      exit 1
+    fi
     if "$need_agy_app_install"; then
       if ! resolve_antigravity_app_platform >/dev/null; then
         printf 'error: unsupported platform for Antigravity App automatic install (%s %s); download manually from https://antigravity.google/download\n' \
@@ -914,8 +1020,6 @@ if "$install_antigravity"; then
   done
 
   install_antigravity_plugins
-  install_antigravity_cli
-  install_antigravity_app
 fi
 
 for skill_dir in "$repo_root"/.agents/skills/*; do
@@ -925,6 +1029,11 @@ done
 
 if "$install_plugins"; then
   install_recommended_plugins
+fi
+
+if "$install_antigravity"; then
+  install_antigravity_cli
+  install_antigravity_app
 fi
 
 if "$dry_run"; then

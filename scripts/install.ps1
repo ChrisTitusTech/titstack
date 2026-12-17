@@ -746,9 +746,6 @@ if ($installAntigravity) {
     if ($agyPlugins.Count -gt 0) {
         Install-AntigravityPlugins -Entries $agyPlugins.ToArray()
     }
-
-    Install-AntigravityCli
-    Install-AntigravityApp
 }
 
 Get-ChildItem -LiteralPath (Join-Path $repoRoot '.agents/skills') -Directory |
@@ -758,6 +755,11 @@ Get-ChildItem -LiteralPath (Join-Path $repoRoot '.agents/skills') -Directory |
 
 if ($Plugins) {
     Install-RecommendedPlugins
+}
+
+if ($installAntigravity) {
+    Install-AntigravityCli
+    Install-AntigravityApp
 }
 
 if ($DryRun) {
