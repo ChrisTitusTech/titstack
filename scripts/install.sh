@@ -649,8 +649,7 @@ install_antigravity_desktop_icon() {
   done
 
   if [[ -n "$py_cmd" ]]; then
-    mkdir -p "$icon_dir"
-    if "$py_cmd" - "$ico_path" "$png_path" <<'PY'
+    if mkdir -p "$icon_dir" && "$py_cmd" - "$ico_path" "$png_path" <<'PY'
 import pathlib
 import struct
 import sys
@@ -766,8 +765,9 @@ install_antigravity_app() {
   getting_started_doc="$agy_app_staging_dir/getting-started.md"
   fetch_url "$agy_getting_started_url" "$getting_started_doc"
 
+  local asset_regex="${asset_name//./\\.}"
   download_url="$(
-    grep -m 1 -Eo "https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^)\"'[:space:]]+/${platform_dir}/${asset_name}" \
+    grep -m 1 -Eo "https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^)\"'[:space:]]+/${platform_dir}/${asset_regex}" \
       "$getting_started_doc" || true
   )"
   if [[ -z "$download_url" ]]; then
@@ -794,7 +794,11 @@ install_antigravity_app() {
       exit 1
     fi
     mkdir -p "$target_apps_dir"
-    cp -R "$agy_app_mount_dir/Antigravity.app" "$target_apps_dir/Antigravity.app"
+    if ! cp -R "$agy_app_mount_dir/Antigravity.app" "$target_apps_dir/Antigravity.app"; then
+      rm -rf -- "$target_apps_dir/Antigravity.app"
+      printf 'error: failed to copy Antigravity.app to %s\n' "$target_apps_dir" >&2
+      exit 1
+    fi
     if hdiutil detach "$agy_app_mount_dir" -quiet; then
       agy_app_mount_dir=""
     fi
@@ -830,16 +834,16 @@ install_antigravity_app() {
       printf 'error: failed to create launcher symlink %s\n' "$HOME/.local/bin/antigravity" >&2
       exit 1
     fi
-    local icon_path=""
-    if icon_path="$(install_antigravity_desktop_icon "$install_dir")"; then
-      :
-    else
-      icon_path=""
-    fi
     desktop_entry="$HOME/.local/share/applications/antigravity.desktop"
     if [[ ! -e "$desktop_entry" && ! -L "$desktop_entry" ]]; then
+      local icon_path=""
       local escaped_exec_path
       local escaped_icon_path=""
+      if icon_path="$(install_antigravity_desktop_icon "$install_dir")"; then
+        :
+      else
+        icon_path=""
+      fi
       escaped_exec_path="$(escape_desktop_exec_path "$HOME/.local/bin/antigravity")"
       if [[ -n "$icon_path" ]]; then
         escaped_icon_path="$(escape_desktop_string "$icon_path")"
@@ -857,6 +861,9 @@ install_antigravity_app() {
         printf 'Categories=Development;\n'
       } >"$desktop_entry"; then
         rm -f -- "$desktop_entry" "$HOME/.local/bin/antigravity"
+        if [[ "$icon_path" == "$HOME/.local/share/icons/hicolor/256x256/apps/antigravity.png" ]]; then
+          rm -f -- "$icon_path"
+        fi
         rm -rf -- "$install_dir"
         printf 'error: failed to write desktop entry %s\n' "$desktop_entry" >&2
         exit 1

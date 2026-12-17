@@ -468,17 +468,44 @@ function Find-AntigravityCli {
     return $null
 }
 
+function Enable-Tls12 {
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'ConstrainedLanguage') {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        }
+        catch {
+            # Ignore when TLS 1.2 is already enforced or cannot be modified.
+        }
+    }
+}
+
 function Test-AntigravityIdeBinary {
     param(
         [Parameter(Mandatory)]
         [string] $Path
     )
 
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+    $resolvedPath = $Path
+    for ($hop = 0; $hop -le 64; $hop++) {
+        $item = Get-Item -LiteralPath $resolvedPath -Force -ErrorAction SilentlyContinue
+        if (-not $item -or $item.PSIsContainer) {
+            return $false
+        }
+        if ($item.LinkType -ne 'SymbolicLink' -or -not $item.Target) {
+            break
+        }
+        $target = [string] $item.Target
+        if (-not [System.IO.Path]::IsPathRooted($target)) {
+            $target = Join-Path (Split-Path -Parent $item.FullName) $target
+        }
+        $resolvedPath = [System.IO.Path]::GetFullPath($target)
+    }
+
+    if (-not (Test-Path -LiteralPath $resolvedPath -PathType Leaf)) {
         return $false
     }
 
-    $binDir = Split-Path -Parent $Path
+    $binDir = Split-Path -Parent $resolvedPath
     $parentDir = Split-Path -Parent $binDir
     $ideMarkers = @(
         (Join-Path (Join-Path (Join-Path $binDir 'resources') 'app') 'product.json')
@@ -566,6 +593,7 @@ function Install-AntigravityCli {
         return
     }
 
+    Enable-Tls12
     $tempScript = Join-Path ([System.IO.Path]::GetTempPath()) "titstack-agy-cli-install-$([guid]::NewGuid()).ps1"
     try {
         Invoke-WebRequest -Uri $agyCliInstallUrl -OutFile $tempScript -UseBasicParsing
@@ -578,7 +606,11 @@ function Install-AntigravityCli {
     finally {
         Remove-Item -LiteralPath $tempScript -Force -ErrorAction SilentlyContinue
     }
-    Write-Output 'installed: Antigravity CLI'
+    $installedCli = Find-AntigravityCli
+    if (-not $installedCli) {
+        throw 'Antigravity CLI installer completed but agy was not detected.'
+    }
+    Write-Output "installed: Antigravity CLI ($installedCli)"
 }
 
 function Install-AntigravityApp {
@@ -595,8 +627,14 @@ function Install-AntigravityApp {
         return
     }
 
+    Enable-Tls12
     $response = Invoke-WebRequest -Uri $agyGettingStartedUrl -UseBasicParsing
-    $content = [string] $response.Content
+    $content = if ($response.Content -is [byte[]]) {
+        [System.Text.Encoding]::UTF8.GetString($response.Content)
+    }
+    else {
+        [string] $response.Content
+    }
     $pattern = "https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^)`"'\s]+/$($platform.PlatformDir)/$([regex]::Escape($platform.AssetName))"
     $match = [regex]::Match($content, $pattern)
     if (-not $match.Success) {
