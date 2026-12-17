@@ -41,6 +41,7 @@ $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $codexBackupRoot = Join-Path $codexHome "backups/titstack-$timestamp-$PID"
 $geminiBackupRoot = Join-Path $geminiHome "backups/titstack-$timestamp-$PID"
 $pluginManifest = Join-Path $repoRoot 'codex-plugins.txt'
+$agyPluginsManifest = Join-Path $repoRoot 'antigravity-home/plugins.txt'
 $codexConfigSource = Join-Path $repoRoot 'codex-home/config.toml'
 $agySettingsSource = Join-Path $repoRoot 'antigravity-home/settings.json'
 $agyConfigSource = Join-Path $repoRoot 'antigravity-home/config.json'
@@ -278,6 +279,23 @@ function Test-ConfigFile {
     return $false
 }
 
+function Test-PluginDirectory {
+    param([Parameter(Mandatory)][string] $Path)
+
+    for ($hop = 0; $hop -le 64; $hop++) {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+        if (-not $item) { return $false }
+        if ($item.LinkType -ne 'SymbolicLink') { return [bool]$item.PSIsContainer }
+        if (-not $item.Target) { return $false }
+        $target = [string] $item.Target
+        if (-not [System.IO.Path]::IsPathRooted($target)) {
+            $target = Join-Path (Split-Path -Parent $item.FullName) $target
+        }
+        $Path = [System.IO.Path]::GetFullPath($target)
+    }
+    return $false
+}
+
 function Get-CodexConfigContent {
     param(
         [Parameter(Mandatory)]
@@ -363,15 +381,86 @@ function Install-RecommendedPlugins {
         }
 }
 
+function Install-AntigravityPlugins {
+    param(
+        [Parameter(Mandatory)]
+        [object[]] $Entries
+    )
+
+    $pluginsRoot = Join-Path (Join-Path $geminiHome 'config') 'plugins'
+    foreach ($entry in $Entries) {
+        $pluginTarget = Join-Path $pluginsRoot $entry.Name
+        if (Test-PluginDirectory -Path $pluginTarget) {
+            Write-Output "preserved existing plugin: $pluginTarget"
+            continue
+        }
+
+        Ensure-Directory $pluginsRoot
+        if ($DryRun) {
+            Write-DryRunCommand "git clone --filter=blob:none --single-branch '$($entry.Url)' '$pluginTarget'"
+        }
+        else {
+            $stagingDir = Join-Path $pluginsRoot ".titstack-plugin-stage-$([guid]::NewGuid())"
+            $stagedTarget = Join-Path $stagingDir $entry.Name
+            New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+            $installed = $false
+            try {
+                $previousErrorAction = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    $global:LASTEXITCODE = 0
+                    & git clone --filter=blob:none --single-branch $entry.Url $stagedTarget
+                    $cloneExitCode = $LASTEXITCODE
+                }
+                finally {
+                    $ErrorActionPreference = $previousErrorAction
+                }
+                if ($cloneExitCode -ne 0) {
+                    throw "Failed to install Antigravity plugin: $($entry.Name)"
+                }
+                if (Test-PluginDirectory -Path $pluginTarget) {
+                    Write-Output "preserved existing plugin: $pluginTarget"
+                }
+                elseif (Get-Item -LiteralPath $pluginTarget -Force -ErrorAction SilentlyContinue) {
+                    throw "Antigravity plugin target must be a directory or a link to one: $pluginTarget"
+                }
+                else {
+                    try {
+                        [System.IO.Directory]::Move($stagedTarget, $pluginTarget)
+                        $installed = $true
+                    }
+                    catch [System.IO.IOException] {
+                        if (Test-PluginDirectory -Path $pluginTarget) {
+                            Write-Output "preserved existing plugin: $pluginTarget"
+                        }
+                        else {
+                            throw
+                        }
+                    }
+                }
+            }
+            finally {
+                Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            if (-not $installed) {
+                continue
+            }
+        }
+        Write-Output "installed plugin: $pluginTarget"
+    }
+}
+
 # Validate or render all managed config targets before changing any files.
 $codexConfigTarget = Join-Path $codexHome 'config.toml'
 $agySettingsTarget = Join-Path (Join-Path $geminiHome 'antigravity-cli') 'settings.json'
 $agyConfigTarget = Join-Path (Join-Path $geminiHome 'config') 'config.json'
 $needCodexRender = $false
 $needAgySettingsRender = $false
+$needAgyPluginClone = $false
 $codexConfigContent = ''
 $agySettingsContent = ''
 $agyConfigContent = ''
+$agyPlugins = New-Object System.Collections.Generic.List[object]
 
 if ($installCodex) {
     $codexConfigItem = Get-Item -LiteralPath $codexConfigTarget -Force -ErrorAction SilentlyContinue
@@ -407,6 +496,42 @@ if ($installAntigravity) {
             throw "Managed source does not exist: $agyConfigSource"
         }
         $agyConfigContent = [System.IO.File]::ReadAllText($agyConfigSource)
+    }
+
+    if (-not (Test-Path -LiteralPath $agyPluginsManifest -PathType Leaf)) {
+        throw "Antigravity plugin manifest does not exist: $agyPluginsManifest"
+    }
+    $agyPluginsRoot = Join-Path (Join-Path $geminiHome 'config') 'plugins'
+    $existingPluginsRoot = Get-Item -LiteralPath $agyPluginsRoot -Force -ErrorAction SilentlyContinue
+    if ($existingPluginsRoot -and -not (Test-PluginDirectory -Path $agyPluginsRoot)) {
+        throw "Antigravity plugins directory must be a directory or a link to one: $agyPluginsRoot"
+    }
+    foreach ($rawLine in @(Get-Content -LiteralPath $agyPluginsManifest)) {
+        if ([string]::IsNullOrWhiteSpace($rawLine)) {
+            continue
+        }
+        if ($rawLine -cnotmatch '^([a-z0-9][a-z0-9-]*) (https://\S+)$') {
+            throw "Invalid Antigravity plugin entry: $rawLine"
+        }
+        $pluginName = $Matches[1]
+        $pluginUrl = $Matches[2]
+        $pluginTarget = Join-Path $agyPluginsRoot $pluginName
+        $existingPlugin = Get-Item -LiteralPath $pluginTarget -Force -ErrorAction SilentlyContinue
+        if ($existingPlugin) {
+            if (-not (Test-PluginDirectory -Path $pluginTarget)) {
+                throw "Antigravity plugin target must be a directory or a link to one: $pluginTarget"
+            }
+        }
+        else {
+            $needAgyPluginClone = $true
+        }
+        $agyPlugins.Add([pscustomobject]@{
+            Name = $pluginName
+            Url  = $pluginUrl
+        })
+    }
+    if ($needAgyPluginClone -and -not $DryRun -and -not (Get-Command git -ErrorAction SilentlyContinue)) {
+        throw 'Git is required to install Antigravity plugins.'
     }
 }
 
@@ -444,6 +569,10 @@ if ($installAntigravity) {
         ForEach-Object {
             Link-ManagedPath $_.FullName (Join-Path $geminiSkillsDir $_.Name)
         }
+
+    if ($agyPlugins.Count -gt 0) {
+        Install-AntigravityPlugins -Entries $agyPlugins.ToArray()
+    }
 }
 
 Get-ChildItem -LiteralPath (Join-Path $repoRoot '.agents/skills') -Directory |

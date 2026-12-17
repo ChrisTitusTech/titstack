@@ -47,8 +47,26 @@ assert_link() {
     fail "unexpected link target: $target"
 }
 
-mkdir -p "$test_codex_home" "$test_gemini_home/antigravity-cli" "$test_gemini_home/config"
+fake_bin="$task_test_root/fake bin"
+mkdir -p "$fake_bin"
+cat >"$fake_bin/git" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -n "${AGY_GIT_TEST_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$AGY_GIT_TEST_LOG"
+fi
+if [[ "${1:-}" == "clone" ]]; then
+  target="${!#}"
+  mkdir -p "$target"
+  printf '{"name":"%s"}\n' "$(basename "$target")" >"$target/plugin.json"
+fi
+EOF
+chmod +x "$fake_bin/git"
+export PATH="$fake_bin:$PATH"
+
+mkdir -p "$test_codex_home" "$test_gemini_home/antigravity-cli" "$test_gemini_home/config/plugins/usage-monitor"
 mkdir -p "$test_github_repo/.git"
+printf 'existing plugin marker\n' >"$test_gemini_home/config/plugins/usage-monitor/marker.txt"
 printf 'original global instructions\n' >"$test_codex_home/AGENTS.md"
 printf 'original gemini instructions\n' >"$test_gemini_home/AGENTS.md"
 cat >"$test_gemini_home/antigravity-cli/settings.json" <<'EOF'
@@ -118,8 +136,13 @@ fast_mode = true
 EOF
 cp "$test_codex_home/config.toml" "$task_test_root/original-config.toml"
 
-HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$test_gemini_home" AGENTS_HOME="$test_agents_home" \
+existing_git_log="$task_test_root/existing-git-calls.log"
+AGY_GIT_TEST_LOG="$existing_git_log" HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$test_gemini_home" AGENTS_HOME="$test_agents_home" \
   "$repo_root/scripts/install.sh" >/dev/null
+[[ ! -e "$existing_git_log" ]] ||
+  fail "installation cloned over an existing Antigravity plugin"
+[[ "$(cat "$test_gemini_home/config/plugins/usage-monitor/marker.txt")" == "existing plugin marker" ]] ||
+  fail "installation changed existing Antigravity plugin content"
 
 assert_link "$test_codex_home/AGENTS.md" "$repo_root/codex-home/AGENTS.md"
 assert_link "$test_gemini_home/AGENTS.md" "$repo_root/codex-home/AGENTS.md"
@@ -233,9 +256,7 @@ grep -q '^error: too many symbolic-link hops:' "$cycle_error_log" ||
   fail "cyclic link did not report a bounded-resolution error"
 assert_link "$test_codex_home/ollama.config.toml" "$repo_root/codex-home/ollama.config.toml"
 
-fake_bin="$task_test_root/fake bin"
 plugin_log="$task_test_root/plugin-calls.log"
-mkdir -p "$fake_bin"
 cat >"$fake_bin/codex" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$CODEX_PLUGIN_TEST_LOG"
@@ -245,9 +266,22 @@ chmod +x "$fake_bin/codex"
 plugin_codex_home="$task_test_root/plugin codex"
 plugin_gemini_home="$task_test_root/plugin gemini"
 plugin_agents_home="$task_test_root/plugin agents"
-HOME="$test_user_home" PATH="$fake_bin:$PATH" CODEX_PLUGIN_TEST_LOG="$plugin_log" \
+fresh_git_log="$task_test_root/fresh-git-calls.log"
+HOME="$test_user_home" CODEX_PLUGIN_TEST_LOG="$plugin_log" AGY_GIT_TEST_LOG="$fresh_git_log" \
   CODEX_HOME="$plugin_codex_home" GEMINI_HOME="$plugin_gemini_home" AGENTS_HOME="$plugin_agents_home" \
   "$repo_root/scripts/install.sh" --plugins >/dev/null
+
+[[ -f "$plugin_gemini_home/config/plugins/usage-monitor/plugin.json" ]] ||
+  fail "fresh Antigravity install did not clone usage-monitor plugin"
+expected_git_prefix="clone --filter=blob:none --single-branch https://github.com/yuhuan-dev/antigravity-usage-monitor.git $plugin_gemini_home/config/plugins/.titstack-plugin-stage."
+actual_git_call="$(cat "$fresh_git_log")"
+[[ "$actual_git_call" == "$expected_git_prefix"*/usage-monitor ]] ||
+  fail "installer did not clone usage-monitor with expected staged git arguments"
+shopt -s nullglob
+leftover_stages=("$plugin_gemini_home"/config/plugins/.titstack-plugin-stage.*)
+shopt -u nullglob
+[[ ${#leftover_stages[@]} -eq 0 ]] ||
+  fail "installer left behind plugin staging directory"
 
 # A new installation still receives valid defaults and discovered trust entries.
 grep -Fqx "[projects.\"$test_user_home/github\"]" "$plugin_codex_home/config.toml" ||
@@ -280,8 +314,11 @@ fi
 cp "$plugin_codex_home/config.toml" "$task_test_root/fresh-config.toml"
 cp "$plugin_gemini_home/antigravity-cli/settings.json" "$task_test_root/fresh-agy-settings.json"
 cp "$plugin_gemini_home/config/config.json" "$task_test_root/fresh-agy-config.json"
-HOME="$test_user_home" CODEX_HOME="$plugin_codex_home" GEMINI_HOME="$plugin_gemini_home" AGENTS_HOME="$plugin_agents_home" \
+repeat_git_log="$task_test_root/repeat-git-calls.log"
+HOME="$test_user_home" AGY_GIT_TEST_LOG="$repeat_git_log" CODEX_HOME="$plugin_codex_home" GEMINI_HOME="$plugin_gemini_home" AGENTS_HOME="$plugin_agents_home" \
   "$repo_root/scripts/install.sh" >/dev/null
+[[ ! -e "$repeat_git_log" ]] ||
+  fail "repeat installation re-cloned existing Antigravity plugin"
 cmp "$task_test_root/fresh-config.toml" "$plugin_codex_home/config.toml" ||
   fail "repeat installation changed initialized config"
 cmp "$task_test_root/fresh-agy-settings.json" "$plugin_gemini_home/antigravity-cli/settings.json" ||
@@ -309,6 +346,8 @@ assert_link "$agy_only_gemini/AGENTS.md" "$repo_root/codex-home/AGENTS.md"
   fail "--antigravity did not create config.json"
 assert_link "$agy_only_agents/skills/pr-readiness" "$repo_root/.agents/skills/pr-readiness"
 assert_link "$agy_only_gemini/config/skills/pr-readiness" "$repo_root/.agents/skills/pr-readiness"
+[[ -f "$agy_only_gemini/config/plugins/usage-monitor/plugin.json" ]] ||
+  fail "--antigravity did not clone usage-monitor plugin"
 
 if HOME="$test_user_home" CODEX_HOME="$agy_only_codex" GEMINI_HOME="$agy_only_gemini" AGENTS_HOME="$agy_only_agents" \
   "$repo_root/scripts/install.sh" --antigravity --plugins >/dev/null 2>&1; then
@@ -329,7 +368,8 @@ dry_run_codex_home="$task_test_root/dry run codex"
 dry_run_gemini_home="$task_test_root/dry run gemini"
 dry_run_agents_home="$task_test_root/dry run agents"
 dry_run_plugin_log="$task_test_root/dry-run-plugin-calls.log"
-HOME="$test_user_home" PATH="$fake_bin:$PATH" CODEX_PLUGIN_TEST_LOG="$dry_run_plugin_log" \
+dry_run_git_log="$task_test_root/dry-run-git-calls.log"
+HOME="$test_user_home" CODEX_PLUGIN_TEST_LOG="$dry_run_plugin_log" AGY_GIT_TEST_LOG="$dry_run_git_log" \
   CODEX_HOME="$dry_run_codex_home" GEMINI_HOME="$dry_run_gemini_home" AGENTS_HOME="$dry_run_agents_home" \
   "$repo_root/scripts/install.sh" --dry-run --plugins >/dev/null
 [[ ! -e "$dry_run_codex_home" && ! -L "$dry_run_codex_home" ]] ||
@@ -339,6 +379,7 @@ HOME="$test_user_home" PATH="$fake_bin:$PATH" CODEX_PLUGIN_TEST_LOG="$dry_run_pl
 [[ ! -e "$dry_run_agents_home" && ! -L "$dry_run_agents_home" ]] ||
   fail "dry-run created AGENTS_HOME"
 [[ ! -e "$dry_run_plugin_log" ]] || fail "dry-run invoked Codex plugin installation"
+[[ ! -e "$dry_run_git_log" ]] || fail "dry-run invoked git for Antigravity plugin installation"
 
 control_user_home="$task_test_root/control user home"
 control_repo="$control_user_home/github/bad"$'\n'"project"
@@ -395,5 +436,39 @@ for kind in directory dangling; do
   [[ ! -L "$invalid_gemini/AGENTS.md" && "$(cat "$invalid_gemini/AGENTS.md")" == 'keep gemini instructions' ]] ||
     fail "invalid Antigravity settings target changed instructions"
 done
+
+# Invalid Antigravity plugin targets must fail before changing global instructions.
+for plugin_kind in file dangling; do
+  invalid_plugin_gemini="$task_test_root/invalid plugin $plugin_kind"
+  mkdir -p "$invalid_plugin_gemini/config/plugins"
+  printf 'keep gemini instructions\n' >"$invalid_plugin_gemini/AGENTS.md"
+  if [[ "$plugin_kind" == file ]]; then
+    printf 'not a directory\n' >"$invalid_plugin_gemini/config/plugins/usage-monitor"
+  else
+    ln -s "$invalid_plugin_gemini/missing-plugin" "$invalid_plugin_gemini/config/plugins/usage-monitor"
+  fi
+  if HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$invalid_plugin_gemini" AGENTS_HOME="$test_agents_home" \
+    "$repo_root/scripts/install.sh" --antigravity >"$task_test_root/invalid-plugin.log" 2>&1; then
+    fail "installer accepted $plugin_kind Antigravity plugin target"
+  fi
+  grep -q 'Antigravity plugin target must be a directory or a link to one' "$task_test_root/invalid-plugin.log" ||
+    fail "invalid Antigravity plugin target did not produce expected diagnostic"
+  [[ ! -L "$invalid_plugin_gemini/AGENTS.md" && "$(cat "$invalid_plugin_gemini/AGENTS.md")" == 'keep gemini instructions' ]] ||
+    fail "invalid Antigravity plugin target changed instructions"
+done
+
+# Invalid Antigravity plugins root must fail before changing global instructions.
+invalid_plugins_root_gemini="$task_test_root/invalid plugins root"
+mkdir -p "$invalid_plugins_root_gemini/config"
+printf 'keep gemini instructions\n' >"$invalid_plugins_root_gemini/AGENTS.md"
+printf 'not a directory\n' >"$invalid_plugins_root_gemini/config/plugins"
+if HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$invalid_plugins_root_gemini" AGENTS_HOME="$test_agents_home" \
+  "$repo_root/scripts/install.sh" --antigravity >"$task_test_root/invalid-plugins-root.log" 2>&1; then
+  fail "installer accepted file Antigravity plugins root"
+fi
+grep -q 'Antigravity plugins directory must be a directory or a link to one' "$task_test_root/invalid-plugins-root.log" ||
+  fail "invalid Antigravity plugins root did not produce expected diagnostic"
+[[ ! -L "$invalid_plugins_root_gemini/AGENTS.md" && "$(cat "$invalid_plugins_root_gemini/AGENTS.md")" == 'keep gemini instructions' ]] ||
+  fail "invalid Antigravity plugins root changed instructions"
 
 printf 'installer integration test passed\n'

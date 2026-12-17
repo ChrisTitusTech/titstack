@@ -14,6 +14,7 @@ without an administrator terminal).
 
 Review [Antigravity CLI settings](../antigravity-home/settings.json),
 [Antigravity App defaults](../antigravity-home/config.json),
+[Antigravity default plugins](../antigravity-home/plugins.txt),
 [Codex configuration](../codex-home/config.toml), and
 [global instructions](../codex-home/AGENTS.md) first. Antigravity defaults
 select `Gemini 4 Neon (Medium)`, `toolPermission = "always-proceed"`,
@@ -54,13 +55,14 @@ On Windows, run the PowerShell installer from the repository root:
 .\scripts\install.ps1
 ```
 
-Restart Codex after installation. Existing managed files are backed up under
-`~/.codex/backups/`. Credentials, sessions, history, caches, and plugins are
-not changed by default.
+Restart Antigravity and Codex after installation. Existing managed files are
+backed up under `~/.gemini/backups/` or `~/.codex/backups/`. Credentials,
+sessions, history, caches, and existing plugin installations are preserved;
+Codex plugins are not installed by default.
 
 The installer manages:
 
-- `antigravity-home/` defaults into `~/.gemini/antigravity-cli/settings.json` and `~/.gemini/config/config.json` (when absent), plus `~/.gemini/AGENTS.md` and `~/.gemini/config/skills/`
+- `antigravity-home/` defaults into `~/.gemini/antigravity-cli/settings.json` and `~/.gemini/config/config.json` (when absent), default Git-hosted plugins from `antigravity-home/plugins.txt` (including `usage-monitor`) into `~/.gemini/config/plugins/` (when absent), plus `~/.gemini/AGENTS.md` and `~/.gemini/config/skills/`
 - `codex-home/` configuration and rules in `~/.codex/`
 - `.agents/skills/` into `~/.agents/skills/`
 

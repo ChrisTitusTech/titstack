@@ -62,6 +62,7 @@ required_files=(
   "SPEC.md"
   "TASKS.md"
   "antigravity-home/config.json"
+  "antigravity-home/plugins.txt"
   "antigravity-home/settings.json"
   "codex-plugins.txt"
   "codex-home/AGENTS.md"
@@ -101,6 +102,18 @@ plugin_count="$(grep -Ec '^[a-z0-9][a-z0-9-]*@[a-z0-9][a-z0-9-]*$' "$repo_root/c
 
 duplicate_plugins="$(sort "$repo_root/codex-plugins.txt" | uniq -d)"
 [[ -z "$duplicate_plugins" ]] || fail "codex-plugins.txt contains duplicate plugins"
+
+if [[ -f "$repo_root/antigravity-home/plugins.txt" ]]; then
+  if grep -Evq '^[a-z0-9][a-z0-9-]* https://[^[:space:]]+$' "$repo_root/antigravity-home/plugins.txt"; then
+    fail "antigravity-home/plugins.txt contains an invalid plugin entry"
+  fi
+
+  agy_plugin_count="$(grep -Ec '^[a-z0-9][a-z0-9-]* https://[^[:space:]]+$' "$repo_root/antigravity-home/plugins.txt" || true)"
+  [[ "$agy_plugin_count" -gt 0 ]] || fail "antigravity-home/plugins.txt contains no plugins"
+
+  duplicate_agy_plugins="$(awk '{ print $1 }' "$repo_root/antigravity-home/plugins.txt" | sort | uniq -d)"
+  [[ -z "$duplicate_agy_plugins" ]] || fail "antigravity-home/plugins.txt contains duplicate plugin names"
+fi
 
 if [[ ${#python_cmd[@]} -gt 0 ]]; then
   for config_file in "$repo_root"/codex-home/*.toml; do
