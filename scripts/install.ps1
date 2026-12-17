@@ -595,19 +595,21 @@ function Install-AntigravityCli {
 
     Enable-Tls12
     $tempScript = Join-Path ([System.IO.Path]::GetTempPath()) "titstack-agy-cli-install-$([guid]::NewGuid()).ps1"
+    $cliInstallerExitCode = 0
     try {
         Invoke-WebRequest -Uri $agyCliInstallUrl -OutFile $tempScript -UseBasicParsing
         $global:LASTEXITCODE = 0
         & $tempScript
-        if ($LASTEXITCODE -ne 0) {
-            throw "Antigravity CLI installer exited with code $LASTEXITCODE"
-        }
+        $cliInstallerExitCode = $LASTEXITCODE
     }
     finally {
         Remove-Item -LiteralPath $tempScript -Force -ErrorAction SilentlyContinue
     }
     $installedCli = Find-AntigravityCli
     if (-not $installedCli) {
+        if ($cliInstallerExitCode -ne 0) {
+            throw "Antigravity CLI installer exited with code $cliInstallerExitCode and agy was not detected."
+        }
         throw 'Antigravity CLI installer completed but agy was not detected.'
     }
     Write-Output "installed: Antigravity CLI ($installedCli)"

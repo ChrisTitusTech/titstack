@@ -634,8 +634,7 @@ escape_desktop_exec_path() {
 install_antigravity_desktop_icon() {
   local install_dir="$1"
   local ico_path="$install_dir/resources/app.asar.unpacked/icon.ico"
-  local icon_dir="$HOME/.local/share/icons/hicolor/256x256/apps"
-  local png_path="$icon_dir/antigravity.png"
+  local png_path="$install_dir/antigravity.png"
   local candidate=""
   local py_cmd=""
 
@@ -649,7 +648,7 @@ install_antigravity_desktop_icon() {
   done
 
   if [[ -n "$py_cmd" ]]; then
-    if mkdir -p "$icon_dir" && "$py_cmd" - "$ico_path" "$png_path" <<'PY'
+    if "$py_cmd" - "$ico_path" "$png_path" <<'PY'
 import pathlib
 import struct
 import sys
@@ -861,9 +860,6 @@ install_antigravity_app() {
         printf 'Categories=Development;\n'
       } >"$desktop_entry"; then
         rm -f -- "$desktop_entry" "$HOME/.local/bin/antigravity"
-        if [[ "$icon_path" == "$HOME/.local/share/icons/hicolor/256x256/apps/antigravity.png" ]]; then
-          rm -f -- "$icon_path"
-        fi
         rm -rf -- "$install_dir"
         printf 'error: failed to write desktop entry %s\n' "$desktop_entry" >&2
         exit 1

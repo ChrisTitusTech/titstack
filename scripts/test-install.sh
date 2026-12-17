@@ -695,9 +695,9 @@ EOF
       grep -Fqx "Exec=\"$missing_home/.local/bin/antigravity\" %U" "$missing_home/.local/share/applications/antigravity.desktop" ||
         fail "installer did not quote Exec path in Antigravity desktop entry"
       if [[ -n "$python_cmd" ]]; then
-        [[ -f "$missing_home/.local/share/icons/hicolor/256x256/apps/antigravity.png" ]] ||
+        [[ -f "$missing_home/.local/share/antigravity/antigravity.png" ]] ||
           fail "installer did not extract Antigravity desktop icon PNG on Linux"
-        grep -Fqx "Icon=$missing_home/.local/share/icons/hicolor/256x256/apps/antigravity.png" "$missing_home/.local/share/applications/antigravity.desktop" ||
+        grep -Fqx "Icon=$missing_home/.local/share/antigravity/antigravity.png" "$missing_home/.local/share/applications/antigravity.desktop" ||
           fail "installer did not set Icon path in Antigravity desktop entry"
       fi
     else
