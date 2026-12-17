@@ -733,8 +733,6 @@ if ($installCodex) {
 }
 
 if ($installAntigravity) {
-    Install-AntigravityCli
-    Install-AntigravityApp
     Link-ManagedPath (Join-Path $repoRoot 'codex-home/AGENTS.md') (Join-Path $geminiHome 'AGENTS.md')
     Install-ManagedConfig -Content $agySettingsContent -Target $agySettingsTarget -Description 'Antigravity CLI settings'
     Install-ManagedConfig -Content $agyConfigContent -Target $agyConfigTarget -Description 'Antigravity App configuration'
@@ -748,6 +746,9 @@ if ($installAntigravity) {
     if ($agyPlugins.Count -gt 0) {
         Install-AntigravityPlugins -Entries $agyPlugins.ToArray()
     }
+
+    Install-AntigravityCli
+    Install-AntigravityApp
 }
 
 Get-ChildItem -LiteralPath (Join-Path $repoRoot '.agents/skills') -Directory |

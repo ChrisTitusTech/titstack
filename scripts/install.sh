@@ -737,8 +737,12 @@ install_antigravity_app() {
       exit 1
     fi
     mkdir -p "$(dirname "$install_dir")" "$HOME/.local/bin" "$HOME/.local/share/applications"
+    if [[ -e "$HOME/.local/bin/antigravity" || -L "$HOME/.local/bin/antigravity" ]]; then
+      printf 'error: refusing to replace existing %s\n' "$HOME/.local/bin/antigravity" >&2
+      exit 1
+    fi
     mv "$extracted_dir" "$install_dir"
-    ln -sf "$install_dir/$bin_name" "$HOME/.local/bin/antigravity"
+    ln -s "$install_dir/$bin_name" "$HOME/.local/bin/antigravity"
     desktop_entry="$HOME/.local/share/applications/antigravity.desktop"
     if [[ ! -e "$desktop_entry" && ! -L "$desktop_entry" ]]; then
       local escaped_exec_path="$HOME/.local/bin/antigravity"
@@ -867,6 +871,10 @@ if "$install_antigravity"; then
             "$HOME/.local/share/antigravity" >&2
           exit 1
         fi
+        if [[ -e "$HOME/.local/bin/antigravity" || -L "$HOME/.local/bin/antigravity" ]]; then
+          printf 'error: refusing to replace existing %s\n' "$HOME/.local/bin/antigravity" >&2
+          exit 1
+        fi
       fi
     fi
   fi
@@ -896,8 +904,6 @@ if "$install_codex"; then
 fi
 
 if "$install_antigravity"; then
-  install_antigravity_cli
-  install_antigravity_app
   link_managed_path "$repo_root/codex-home/AGENTS.md" "$gemini_home/AGENTS.md"
   install_managed_file "$rendered_agy_settings" "$agy_settings_target" "600"
   install_managed_file "$agy_config_source" "$agy_config_target" "600"
@@ -908,6 +914,8 @@ if "$install_antigravity"; then
   done
 
   install_antigravity_plugins
+  install_antigravity_cli
+  install_antigravity_app
 fi
 
 for skill_dir in "$repo_root"/.agents/skills/*; do
