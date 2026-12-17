@@ -57,7 +57,7 @@ github_root="$HOME/github"
 rendered_codex_config=""
 rendered_agy_settings=""
 agy_plugin_staging_dir=""
-agy_plugin_lock_dir=""
+agy_plugin_lock_path=""
 
 if "$install_plugins"; then
   if [[ ! -f "$plugin_manifest" ]]; then
@@ -80,6 +80,16 @@ run() {
   fi
 }
 
+release_plugin_lock() {
+  local lock_path="$agy_plugin_lock_path"
+
+  [[ -n "$lock_path" ]] || return 0
+  if [[ -L "$lock_path" && "$(readlink "$lock_path" 2>/dev/null || true)" == "pid-$$" ]]; then
+    rm -f -- "$lock_path" 2>/dev/null || true
+  fi
+  agy_plugin_lock_path=""
+}
+
 cleanup() {
   if [[ -n "$rendered_codex_config" && -f "$rendered_codex_config" ]]; then
     rm -f -- "$rendered_codex_config"
@@ -90,9 +100,7 @@ cleanup() {
   if [[ -n "$agy_plugin_staging_dir" && -d "$agy_plugin_staging_dir" ]]; then
     rm -rf -- "$agy_plugin_staging_dir"
   fi
-  if [[ -n "$agy_plugin_lock_dir" && -d "$agy_plugin_lock_dir" ]]; then
-    rmdir -- "$agy_plugin_lock_dir" 2>/dev/null || true
-  fi
+  release_plugin_lock
 }
 trap cleanup EXIT
 
@@ -387,33 +395,32 @@ install_recommended_plugins() {
 publish_staged_plugin() {
   local staged_target="$1"
   local plugin_target="$2"
-  local lock_dir="$3"
+  local lock_path="$3"
   local attempt
 
   for ((attempt = 0; attempt < 50; attempt++)); do
-    if mkdir "$lock_dir" 2>/dev/null; then
-      agy_plugin_lock_dir="$lock_dir"
+    agy_plugin_lock_path="$lock_path"
+    if [[ ! -d "$lock_path" ]] &&
+      ln -s "pid-$$" "$lock_path" 2>/dev/null &&
+      [[ -L "$lock_path" && "$(readlink "$lock_path" 2>/dev/null || true)" == "pid-$$" ]]; then
       if [[ -d "$plugin_target" ]]; then
-        rmdir -- "$lock_dir" 2>/dev/null || true
-        agy_plugin_lock_dir=""
+        release_plugin_lock
         return 1
       fi
       if [[ -e "$plugin_target" || -L "$plugin_target" ]]; then
-        rmdir -- "$lock_dir" 2>/dev/null || true
-        agy_plugin_lock_dir=""
+        release_plugin_lock
         printf 'error: Antigravity plugin target must be a directory or a link to one: %s\n' "$plugin_target" >&2
         return 2
       fi
       if ! mv -- "$staged_target" "$plugin_target"; then
-        rmdir -- "$lock_dir" 2>/dev/null || true
-        agy_plugin_lock_dir=""
+        release_plugin_lock
         printf 'error: failed to publish Antigravity plugin: %s\n' "$plugin_target" >&2
         return 2
       fi
-      rmdir -- "$lock_dir" 2>/dev/null || true
-      agy_plugin_lock_dir=""
+      release_plugin_lock
       return 0
     fi
+    agy_plugin_lock_path=""
     sleep 0.1
   done
 
