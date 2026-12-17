@@ -35,11 +35,12 @@
 - Do not perform destructive operations without explicit authorization.
 - Do not create or leave a pull request in draft state unless the user
   explicitly requests a draft or pushes back on an already-open pull request
-  (when authorized for remote PR actions, convert it to draft/`WIP:` until the
-  pushback is resolved). If the work is not ready for review, stop before
-  opening the pull request and report the blockers. When authorized to publish
-  completed work, open a ready-for-review pull request or mark the existing
-  draft ready for review.
+  (when authorized for remote PR actions, convert it to draft and disable
+  auto-merge or merge-queue eligibility until the pushback is resolved; a
+  `WIP:` title alone is not sufficient). If the work is not ready for review,
+  stop before opening the pull request and report the blockers. When authorized
+  to publish completed work, open a ready-for-review pull request or mark a
+  guard-created draft ready for review.
 - Use subagents only when the user or applicable `AGENTS.md` or skill
   instructions explicitly request subagents, delegation, or parallel agent
   work.

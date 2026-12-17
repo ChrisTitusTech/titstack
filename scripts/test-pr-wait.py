@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+import subprocess
 import sys
 import unittest
+from unittest import mock
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PR_WAIT_PATH = REPO_ROOT / ".agents" / "skills" / "pr-readiness" / "scripts" / "pr-wait.py"
@@ -436,6 +438,120 @@ class PrWaitTests(unittest.TestCase):
         self.assertEqual(client.calls, ["rest"])
         self.assertEqual(code, 1)
         self.assertEqual(payload["reason"], "threads_unchecked_rest_fallback")
+
+    def test_pending_coderabbit_review_does_not_satisfy_completion_gate(self):
+        sha = "806e2411fc3aa10b86a4e55561d75fa96a7ac91c"
+        decision, reason, details = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision=""),
+            expected_sha="806e241",
+            check_runs=[{"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"}],
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[{"user": {"login": "coderabbitai[bot]"}, "state": "PENDING", "commit_id": sha}],
+            comments=[],
+            elapsed_seconds=20,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("pending", "waiting"))
+        self.assertFalse(details["codeRabbitCompletedOnSha"])
+        self.assertIn("CodeRabbit", details["pendingGates"])
+
+    def test_commented_coderabbit_review_with_outside_diff_findings_blocks_ready(self):
+        sha = "806e2411fc3aa10b86a4e55561d75fa96a7ac91c"
+        outside_diff_review = {
+            "user": {"login": "coderabbitai[bot]"},
+            "state": "COMMENTED",
+            "commit_id": sha,
+            "body": (
+                "<!-- walkthrough_start -->\nSummary\n<!-- walkthrough_end -->\n"
+                "### Outside diff range comments (1)\n"
+                "Fix the missing null check in helper.py.\n"
+            ),
+        }
+        decision, reason, details = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision="", threads=[]),
+            expected_sha="806e241",
+            check_runs=success_runs(sha),
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[outside_diff_review],
+            comments=[],
+            elapsed_seconds=20,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("action_needed", "review_body_findings"))
+        self.assertTrue(details["codeRabbitReviewBodyFindings"])
+
+        walkthrough_only_review = {
+            "user": {"login": "coderabbitai[bot]"},
+            "state": "COMMENTED",
+            "commit_id": sha,
+            "body": "<!-- walkthrough_start -->\nOutside diff range comments (0)\n<!-- walkthrough_end -->\nLooks good.",
+        }
+        decision2, reason2, details2 = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision="", threads=[]),
+            expected_sha="806e241",
+            check_runs=success_runs(sha),
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[walkthrough_only_review],
+            comments=[],
+            elapsed_seconds=20,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision2, reason2), ("ready", "clean_and_approved"))
+        self.assertFalse(details2["codeRabbitReviewBodyFindings"])
+
+        inline_only_resolved_review = {
+            "user": {"login": "coderabbitai[bot]"},
+            "state": "COMMENTED",
+            "commit_id": sha,
+            "body": "<!-- actionable-findings-layout:v1 -->\n#### Inline Comments\nOutside diff range comments (0)\n",
+        }
+        decision3, reason3, details3 = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision="", threads=[{"id": "T1", "isResolved": True}]),
+            expected_sha="806e241",
+            check_runs=success_runs(sha),
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[inline_only_resolved_review],
+            comments=[],
+            elapsed_seconds=20,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision3, reason3), ("ready", "clean_and_approved"))
+        self.assertFalse(details3["codeRabbitReviewBodyFindings"])
+
+        superseded_reviews = [
+            outside_diff_review,
+            {"user": {"login": "coderabbitai[bot]"}, "state": "APPROVED", "commit_id": sha, "body": ""},
+            {"user": {"login": "coderabbitai[bot]"}, "state": "COMMENTED", "commit_id": sha, "body": ""},
+        ]
+        decision4, reason4, details4 = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision="APPROVED", threads=[]),
+            expected_sha="806e241",
+            check_runs=success_runs(sha),
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=superseded_reviews,
+            comments=[],
+            elapsed_seconds=20,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision4, reason4), ("ready", "clean_and_approved"))
+        self.assertFalse(details4["codeRabbitReviewBodyFindings"])
+
+    def test_gh_subprocess_timeout_raises_transient_error(self):
+        client = pr_wait.GhClient("gh")
+        with mock.patch.object(
+            subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd=["gh", "api"], timeout=pr_wait.GH_CALL_TIMEOUT_SECONDS),
+        ) as mock_run:
+            with self.assertRaises(pr_wait.GhError) as ctx:
+                client.run_json(["api", "rate_limit"])
+        self.assertTrue(ctx.exception.transient)
+        self.assertEqual(mock_run.call_args.kwargs.get("timeout"), pr_wait.GH_CALL_TIMEOUT_SECONDS)
 
     def test_watch_recovers_from_transient_error_and_reaches_ready(self):
         now = [0.0]

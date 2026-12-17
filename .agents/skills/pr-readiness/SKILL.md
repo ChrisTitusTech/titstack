@@ -128,6 +128,23 @@ open/update a PR, and run the hosted review loop). If remote writes are not
 authorized, stop after step 1 (or after local verification in step 4) and
 report next actions.
 
+**WIP-on-pushback guard (applies at any stage before local review or hosted
+polling):** If a PR is already open and the user pushes back on the diff
+(disagrees, requests changes, or questions the approach), when authorized for
+remote PR actions, confirm the PR is still open (if merged or closed, stop and
+report) and record whether it was already a draft (`isDraft`) before the guard
+runs. Immediately disable auto-merge (`gh pr merge <pr> --disable-auto`),
+remove the PR from any merge queue if queued, convert it to draft
+(`gh pr ready <pr> --undo` when supported; if draft conversion is unsupported,
+stop and report before continuing because a `WIP:` title alone does not block
+auto-merge), and prefix the title with `WIP:` if not already prefixed before
+investigating, editing, running local review, or polling hosted checks. Keep
+draft + `WIP:` while iterating or handing back unresolved; once resolved,
+validated, and pushed, remove the `WIP:` prefix and run `gh pr ready <pr>` only
+if this guard converted it to draft (preserve user-requested drafts). When
+remote writes are not authorized, report that the open PR should be converted
+to draft with auto-merge disabled manually before iterating.
+
 1. **Local loop first (must finish clean before submitting):** Inspect the
    selected scope (including any untracked files to be included) for secrets,
    credentials, or unrelated changes. Run the repository's required local
@@ -203,18 +220,6 @@ report next actions.
    `UNSTABLE`), and any failed CI checks on the latest SHA, and independently
    verify each item against the codebase (classifying findings as `blocker`,
    `should`, or `nit`):
-   - **WIP-on-pushback guard:** If the user pushes back on an already-open PR
-     (disagrees, requests changes, or questions the diff), when authorized for
-     remote PR actions, confirm the PR is still open (if merged or closed, stop
-     and report), then immediately convert it to draft (`gh pr ready <pr>
-     --undo` when supported), prefix the title with `WIP:` if not already
-     prefixed, and disable auto-merge (`gh pr merge <pr> --disable-auto`) /
-     remove it from any merge queue before investigating or editing. Keep draft
-     + `WIP:` while iterating or handing back unresolved; once resolved,
-     validated, and pushed, remove `WIP:` and run `gh pr ready <pr>` so CI and
-     review bots run before reporting clean. When remote writes are not
-     authorized, report that the PR should be marked draft/`WIP:` manually
-     before iterating.
    - If the branch is behind the target branch or has merge conflicts, fetch the
      target branch from the base repository remote first (`git fetch <remote>
      <target-branch>`), merge `<remote>/<target-branch>` (never force-push a

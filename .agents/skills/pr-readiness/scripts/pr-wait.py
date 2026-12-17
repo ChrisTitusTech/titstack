@@ -7,10 +7,11 @@ GraphQL -> REST fallback when GraphQL rate limits are low, CodeRabbit pause and
 rate-limit detection, and bounded stall/total timeouts.
 
 Exit codes:
-  0  PR is clean and ready on the expected SHA.
-  1  Action needed (failed checks, unresolved threads, changes requested,
-     conflicts/behind, paused/rate-limited CodeRabbit, head drift, timeout,
-     --once while pending, or API failure).
+  0  Remote PR gates pass on the expected SHA (complete local worktree and
+     manual-test checks before declaring merge-ready).
+  1  Action needed (failed checks, unresolved threads, actionable review-body
+     findings, changes requested, conflicts/behind, paused/rate-limited
+     CodeRabbit, head drift, timeout, --once while pending, or API failure).
   2  Invalid usage or missing prerequisites.
 """
 
@@ -62,6 +63,12 @@ IGNORED_COMMENT_MARKERS = tuple(
 
 MAX_TRANSIENT_FAILURES = 5
 GRAPHQL_LOW_WATERMARK = 100
+GH_CALL_TIMEOUT_SECONDS = 120
+ACTIONABLE_REVIEW_BODY_PATTERNS = (
+    re.compile(r"<!--\s*actionable-architecture-row:start\s*-->", re.IGNORECASE),
+    re.compile(r"^#{2,6}\s+architecture\s+findings\b", re.IGNORECASE | re.MULTILINE),
+    re.compile(r"outside\s+diff\s+range\s+comments(?!\s*\(\s*0\s*\))", re.IGNORECASE),
+)
 
 PR_GRAPHQL_QUERY = """
 query($owner: String!, $name: String!, $number: Int!, $cursor: String) {
@@ -207,7 +214,13 @@ class GhClient:
                 encoding="utf-8",
                 errors="replace",
                 check=False,
+                timeout=GH_CALL_TIMEOUT_SECONDS,
             )
+        except subprocess.TimeoutExpired as exc:
+            raise GhError(
+                f"gh timed out after {GH_CALL_TIMEOUT_SECONDS}s",
+                transient=True,
+            ) from exc
         except FileNotFoundError as exc:
             raise UsageError(f"GitHub CLI not found: {self.gh_bin}") from exc
         except OSError as exc:
@@ -514,6 +527,30 @@ def latest_reviewer_states(reviews: list[dict[str, Any]]) -> dict[str, dict[str,
     return by_user
 
 
+def has_actionable_coderabbit_review_body(reviews: list[dict[str, Any]], head_sha: str) -> bool:
+    """Return True if an un-superseded CodeRabbit review on head_sha reports body-only findings."""
+    cr_on_sha = [
+        r
+        for r in reviews
+        if str(((r.get("user") or {}).get("login")) or "").lower() in CODERABBIT_LOGINS
+        and sha_matches(str(r.get("commit_id") or ""), head_sha)
+        and str(r.get("state") or "").upper() not in ("PENDING", "DISMISSED")
+    ]
+    if not cr_on_sha:
+        return False
+    for rev in reversed(cr_on_sha):
+        # Any APPROVED review by CodeRabbit on the same SHA supersedes earlier COMMENTED bodies.
+        if str(rev.get("state") or "").upper() == "APPROVED":
+            return False
+        body = rev.get("body")
+        if not isinstance(body, str) or not body.strip():
+            continue
+        stripped = strip_walkthrough_blocks(body).strip()
+        if stripped and matches_any(stripped, ACTIONABLE_REVIEW_BODY_PATTERNS):
+            return True
+    return False
+
+
 def extract_thread_author(thread: dict[str, Any]) -> str | None:
     comments_obj = thread.get("comments")
     if not isinstance(comments_obj, dict):
@@ -598,7 +635,9 @@ def evaluate_snapshot(
         for r in reviews
         if str(((r.get("user") or {}).get("login")) or "").lower() in CODERABBIT_LOGINS
         and sha_matches(str(r.get("commit_id") or ""), head_sha)
+        and str(r.get("state") or "").upper() != "PENDING"
     ]
+    cr_body_has_findings = has_actionable_coderabbit_review_body(reviews, head_sha)
     cr_in_progress = cr_run is not None and cr_run.get("status") != "completed"
     cr_completed_on_sha = (not cr_in_progress) and (
         (cr_run is not None and cr_run.get("status") == "completed" and cr_run.get("conclusion") == "success")
@@ -638,6 +677,7 @@ def evaluate_snapshot(
         "failedChecks": failed_checks,
         "activeChangesRequested": active_changes_requested,
         "codeRabbitCompletedOnSha": cr_completed_on_sha,
+        "codeRabbitReviewBodyFindings": cr_body_has_findings,
         "elapsedSeconds": round(elapsed_seconds, 1),
     }
     if cr_notice_detail:
@@ -677,6 +717,8 @@ def evaluate_snapshot(
             return "action_needed", "threads_unchecked_rest_fallback", details
         if unresolved_threads:
             return "action_needed", "unresolved_threads", details
+        if cr_body_has_findings:
+            return "action_needed", "review_body_findings", details
         if review_decision == "CHANGES_REQUESTED" or active_changes_requested:
             return "action_needed", "changes_requested", details
         if review_decision == "REVIEW_REQUIRED":
