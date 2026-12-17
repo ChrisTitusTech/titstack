@@ -416,6 +416,25 @@ fast_mode = true
         ) 'Invalid Antigravity plugin target changed instructions'
     }
 
+    $invalidPluginsRootGemini = Join-Path $taskTestRoot 'invalid plugins root'
+    New-Item -ItemType Directory -Path (Join-Path $invalidPluginsRootGemini 'config') -Force | Out-Null
+    $pluginsRootInstructionsPath = Join-Path $invalidPluginsRootGemini 'AGENTS.md'
+    Set-Content -LiteralPath $pluginsRootInstructionsPath -Value 'keep gemini instructions'
+    Set-Content -LiteralPath (Join-Path (Join-Path $invalidPluginsRootGemini 'config') 'plugins') -Value 'not a directory'
+    $env:GEMINI_HOME = $invalidPluginsRootGemini
+    $pluginsRootRejected = $false
+    try {
+        & (Join-Path $repoRoot 'scripts/install.ps1') -Antigravity | Out-Null
+    }
+    catch {
+        $pluginsRootRejected = $_.Exception.Message -like '*Antigravity plugins directory must be a directory or a link to one*'
+    }
+    Assert-Condition $pluginsRootRejected 'Installer did not reject file Antigravity plugins root'
+    Assert-Condition (
+        (Get-Content -LiteralPath $pluginsRootInstructionsPath -Raw).Trim() -eq 'keep gemini instructions' -and
+        (Get-Item -LiteralPath $pluginsRootInstructionsPath).LinkType -ne 'SymbolicLink'
+    ) 'Invalid Antigravity plugins root changed instructions'
+
     Write-Output 'installer integration test passed'
 }
 finally {

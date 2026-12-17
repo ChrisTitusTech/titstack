@@ -425,8 +425,18 @@ function Install-AntigravityPlugins {
                     throw "Antigravity plugin target must be a directory or a link to one: $pluginTarget"
                 }
                 else {
-                    [System.IO.Directory]::Move($stagedTarget, $pluginTarget)
-                    $installed = $true
+                    try {
+                        [System.IO.Directory]::Move($stagedTarget, $pluginTarget)
+                        $installed = $true
+                    }
+                    catch [System.IO.IOException] {
+                        if (Test-PluginDirectory -Path $pluginTarget) {
+                            Write-Output "preserved existing plugin: $pluginTarget"
+                        }
+                        else {
+                            throw
+                        }
+                    }
                 }
             }
             finally {
@@ -492,6 +502,10 @@ if ($installAntigravity) {
         throw "Antigravity plugin manifest does not exist: $agyPluginsManifest"
     }
     $agyPluginsRoot = Join-Path (Join-Path $geminiHome 'config') 'plugins'
+    $existingPluginsRoot = Get-Item -LiteralPath $agyPluginsRoot -Force -ErrorAction SilentlyContinue
+    if ($existingPluginsRoot -and -not (Test-PluginDirectory -Path $agyPluginsRoot)) {
+        throw "Antigravity plugins directory must be a directory or a link to one: $agyPluginsRoot"
+    }
     foreach ($rawLine in @(Get-Content -LiteralPath $agyPluginsManifest)) {
         if ([string]::IsNullOrWhiteSpace($rawLine)) {
             continue

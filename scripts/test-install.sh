@@ -457,4 +457,18 @@ for plugin_kind in file dangling; do
     fail "invalid Antigravity plugin target changed instructions"
 done
 
+# Invalid Antigravity plugins root must fail before changing global instructions.
+invalid_plugins_root_gemini="$task_test_root/invalid plugins root"
+mkdir -p "$invalid_plugins_root_gemini/config"
+printf 'keep gemini instructions\n' >"$invalid_plugins_root_gemini/AGENTS.md"
+printf 'not a directory\n' >"$invalid_plugins_root_gemini/config/plugins"
+if HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$invalid_plugins_root_gemini" AGENTS_HOME="$test_agents_home" \
+  "$repo_root/scripts/install.sh" --antigravity >"$task_test_root/invalid-plugins-root.log" 2>&1; then
+  fail "installer accepted file Antigravity plugins root"
+fi
+grep -q 'Antigravity plugins directory must be a directory or a link to one' "$task_test_root/invalid-plugins-root.log" ||
+  fail "invalid Antigravity plugins root did not produce expected diagnostic"
+[[ ! -L "$invalid_plugins_root_gemini/AGENTS.md" && "$(cat "$invalid_plugins_root_gemini/AGENTS.md")" == 'keep gemini instructions' ]] ||
+  fail "invalid Antigravity plugins root changed instructions"
+
 printf 'installer integration test passed\n'
