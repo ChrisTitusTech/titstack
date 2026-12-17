@@ -14,6 +14,10 @@ wants the same safe Codex baseline in multiple repositories.
 
 ## Required behavior
 
+- Detect whether the Antigravity CLI (`agy`) and Antigravity Desktop App are
+  installed during Antigravity installation, and install any missing binary
+  automatically from the official Antigravity distribution (respecting
+  `--dry-run` / `-DryRun` and skipping on `--codex` / `-Codex` installs).
 - Install global agent instructions, Antigravity defaults (`Gemini 4 Neon
   (Medium)`, Turbo/allow-all access, and default Antigravity plugins listed in
   `antigravity-home/plugins.txt` when absent), Codex configuration, rules,

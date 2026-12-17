@@ -6,7 +6,7 @@ Portable **Antigravity** and **Codex** configuration, command rules, profiles, a
 
 ## Quick start (full install)
 
-**Prerequisites:** Git plus an installed, authenticated **Antigravity** (App, CLI `agy`, or IDE) and/or **Codex** CLI/desktop app. On Windows, enable Developer Mode (or use an administrator PowerShell) so symbolic links can be created.
+**Prerequisites:** Git (plus `curl` or `wget` on Linux/macOS to bootstrap Antigravity if missing) and, if configuring Codex, an installed **Codex** CLI/desktop app. When installing Antigravity, the installer automatically detects and installs the **Antigravity CLI (`agy`)** and **Antigravity Desktop App** if they are not already present. On Windows, enable Developer Mode (or use an administrator PowerShell) so symbolic links can be created.
 
 **Review defaults first:** On a fresh install, titstack initializes opinionated allow-all defaults:
 
@@ -49,6 +49,7 @@ Restart Antigravity and/or Codex after installation.
 
 | Target | Behavior |
 | --- | --- |
+| Antigravity CLI (`agy`) & Desktop App | Detected automatically during Antigravity installs; installed from official `antigravity.google` releases if missing |
 | `~/.gemini/AGENTS.md` | Symlinked to [codex-home/AGENTS.md](codex-home/AGENTS.md) |
 | `~/.gemini/config/skills/<skill>` | Symlinked to `.agents/skills/<skill>` (Antigravity App, CLI, and IDE) |
 | `~/.gemini/config/plugins/<plugin>` | Cloned from [antigravity-home/plugins.txt](antigravity-home/plugins.txt) (e.g. `usage-monitor`) **only if absent**; existing plugin directories stay untouched |

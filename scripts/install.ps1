@@ -42,6 +42,9 @@ $codexBackupRoot = Join-Path $codexHome "backups/titstack-$timestamp-$PID"
 $geminiBackupRoot = Join-Path $geminiHome "backups/titstack-$timestamp-$PID"
 $pluginManifest = Join-Path $repoRoot 'codex-plugins.txt'
 $agyPluginsManifest = Join-Path $repoRoot 'antigravity-home/plugins.txt'
+$agyCliInstallUrl = 'https://antigravity.google/cli/install.ps1'
+$agyGettingStartedUrl = 'https://antigravity.google/docs/getting-started.md'
+$localAppData = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } else { Join-Path (Join-Path $userHome 'AppData') 'Local' }
 $codexConfigSource = Join-Path $repoRoot 'codex-home/config.toml'
 $agySettingsSource = Join-Path $repoRoot 'antigravity-home/settings.json'
 $agyConfigSource = Join-Path $repoRoot 'antigravity-home/config.json'
@@ -450,6 +453,213 @@ function Install-AntigravityPlugins {
     }
 }
 
+function Find-AntigravityCli {
+    $cmd = Get-Command agy -ErrorAction SilentlyContinue
+    if ($cmd) {
+        if ($cmd.Source) { return $cmd.Source }
+        return $cmd.Name
+    }
+
+    $defaultPath = Join-Path (Join-Path (Join-Path $localAppData 'agy') 'bin') 'agy.exe'
+    if (Test-Path -LiteralPath $defaultPath -PathType Leaf) {
+        return $defaultPath
+    }
+
+    return $null
+}
+
+function Enable-Tls12 {
+    if ($ExecutionContext.SessionState.LanguageMode -ne 'ConstrainedLanguage') {
+        try {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        }
+        catch {
+            # Ignore when TLS 1.2 is already enforced or cannot be modified.
+        }
+    }
+}
+
+function Test-AntigravityIdeBinary {
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    $resolvedPath = $Path
+    for ($hop = 0; $hop -le 64; $hop++) {
+        $item = Get-Item -LiteralPath $resolvedPath -Force -ErrorAction SilentlyContinue
+        if (-not $item -or $item.PSIsContainer) {
+            return $false
+        }
+        if ($item.LinkType -ne 'SymbolicLink' -or -not $item.Target) {
+            break
+        }
+        $target = [string] $item.Target
+        if (-not [System.IO.Path]::IsPathRooted($target)) {
+            $target = Join-Path (Split-Path -Parent $item.FullName) $target
+        }
+        $resolvedPath = [System.IO.Path]::GetFullPath($target)
+    }
+
+    if (-not (Test-Path -LiteralPath $resolvedPath -PathType Leaf)) {
+        return $false
+    }
+
+    $binDir = Split-Path -Parent $resolvedPath
+    $parentDir = Split-Path -Parent $binDir
+    $ideMarkers = @(
+        (Join-Path (Join-Path (Join-Path $binDir 'resources') 'app') 'product.json')
+    )
+    if ($parentDir) {
+        $ideMarkers += (Join-Path (Join-Path (Join-Path $parentDir 'resources') 'app') 'product.json')
+    }
+    foreach ($marker in $ideMarkers) {
+        if (Test-Path -LiteralPath $marker -PathType Leaf) {
+            return $true
+        }
+    }
+    return $false
+}
+
+function Find-AntigravityApp {
+    $cmd = Get-Command antigravity -ErrorAction SilentlyContinue
+    if ($cmd) {
+        if ($cmd.Source) {
+            if (-not (Test-AntigravityIdeBinary -Path $cmd.Source)) {
+                return $cmd.Source
+            }
+        }
+        else {
+            return $cmd.Name
+        }
+    }
+
+    $candidates = New-Object System.Collections.Generic.List[string]
+    $candidates.Add((Join-Path (Join-Path (Join-Path $localAppData 'Programs') 'Antigravity') 'Antigravity.exe'))
+    $candidates.Add((Join-Path (Join-Path $localAppData 'Antigravity') 'Antigravity.exe'))
+    if ($env:ProgramFiles) {
+        $candidates.Add((Join-Path (Join-Path $env:ProgramFiles 'Antigravity') 'Antigravity.exe'))
+    }
+    if (${env:ProgramFiles(x86)}) {
+        $candidates.Add((Join-Path (Join-Path ${env:ProgramFiles(x86)} 'Antigravity') 'Antigravity.exe'))
+    }
+
+    foreach ($candidate in $candidates) {
+        if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and -not (Test-AntigravityIdeBinary -Path $candidate)) {
+            return $candidate
+        }
+    }
+
+    return $null
+}
+
+function Get-AntigravityWindowsPlatform {
+    $arch = if ($env:PROCESSOR_ARCHITEW6432) {
+        $env:PROCESSOR_ARCHITEW6432
+    }
+    else {
+        $env:PROCESSOR_ARCHITECTURE
+    }
+
+    switch ($arch) {
+        'AMD64' {
+            return [pscustomobject]@{
+                PlatformDir = 'windows-x64'
+                AssetName   = 'Antigravity-x64.exe'
+            }
+        }
+        'ARM64' {
+            return [pscustomobject]@{
+                PlatformDir = 'windows-arm'
+                AssetName   = 'Antigravity-arm64.exe'
+            }
+        }
+        default {
+            throw "Unsupported architecture for Antigravity App automatic install ($arch); download manually from https://antigravity.google/download"
+        }
+    }
+}
+
+function Install-AntigravityCli {
+    $existingCli = Find-AntigravityCli
+    if ($existingCli) {
+        Write-Output "already installed: Antigravity CLI ($existingCli)"
+        return
+    }
+
+    if ($DryRun) {
+        Write-DryRunCommand "irm '$agyCliInstallUrl' | iex"
+        Write-Output 'would install: Antigravity CLI'
+        return
+    }
+
+    Enable-Tls12
+    $tempScript = Join-Path ([System.IO.Path]::GetTempPath()) "titstack-agy-cli-install-$([guid]::NewGuid()).ps1"
+    $cliInstallerExitCode = 0
+    try {
+        Invoke-WebRequest -Uri $agyCliInstallUrl -OutFile $tempScript -UseBasicParsing
+        $global:LASTEXITCODE = 0
+        & $tempScript
+        $cliInstallerExitCode = $LASTEXITCODE
+    }
+    finally {
+        Remove-Item -LiteralPath $tempScript -Force -ErrorAction SilentlyContinue
+    }
+    $installedCli = Find-AntigravityCli
+    if (-not $installedCli) {
+        if ($cliInstallerExitCode -ne 0) {
+            throw "Antigravity CLI installer exited with code $cliInstallerExitCode and agy was not detected."
+        }
+        throw 'Antigravity CLI installer completed but agy was not detected.'
+    }
+    Write-Output "installed: Antigravity CLI ($installedCli)"
+}
+
+function Install-AntigravityApp {
+    $existingApp = Find-AntigravityApp
+    if ($existingApp) {
+        Write-Output "already installed: Antigravity App ($existingApp)"
+        return
+    }
+
+    $platform = Get-AntigravityWindowsPlatform
+    if ($DryRun) {
+        Write-DryRunCommand "Fetch latest Antigravity App ($($platform.PlatformDir)/$($platform.AssetName)) from '$agyGettingStartedUrl' and run installer"
+        Write-Output 'would install: Antigravity App'
+        return
+    }
+
+    Enable-Tls12
+    $response = Invoke-WebRequest -Uri $agyGettingStartedUrl -UseBasicParsing
+    $content = if ($response.Content -is [byte[]]) {
+        [System.Text.Encoding]::UTF8.GetString($response.Content)
+    }
+    else {
+        [string] $response.Content
+    }
+    $pattern = "https://storage\.googleapis\.com/antigravity-public/antigravity-hub/[^)`"'\s]+/$($platform.PlatformDir)/$([regex]::Escape($platform.AssetName))"
+    $match = [regex]::Match($content, $pattern)
+    if (-not $match.Success) {
+        throw "Could not resolve Antigravity App download URL for $($platform.PlatformDir)/$($platform.AssetName) from $agyGettingStartedUrl"
+    }
+    $downloadUrl = $match.Value
+
+    $stagingDir = Join-Path ([System.IO.Path]::GetTempPath()) "titstack-agy-app-$([guid]::NewGuid())"
+    New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
+    $installerPath = Join-Path $stagingDir $platform.AssetName
+    try {
+        Invoke-WebRequest -Uri $downloadUrl -OutFile $installerPath -UseBasicParsing
+        $proc = Start-Process -FilePath $installerPath -Wait -PassThru
+        if ($proc -and $null -ne $proc.ExitCode -and $proc.ExitCode -ne 0) {
+            throw "Antigravity App installer exited with code $($proc.ExitCode)"
+        }
+    }
+    finally {
+        Remove-Item -LiteralPath $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Output 'installed: Antigravity App'
+}
+
 # Validate or render all managed config targets before changing any files.
 $codexConfigTarget = Join-Path $codexHome 'config.toml'
 $agySettingsTarget = Join-Path (Join-Path $geminiHome 'antigravity-cli') 'settings.json'
@@ -533,6 +743,9 @@ if ($installAntigravity) {
     if ($needAgyPluginClone -and -not $DryRun -and -not (Get-Command git -ErrorAction SilentlyContinue)) {
         throw 'Git is required to install Antigravity plugins.'
     }
+    if (-not $DryRun -and -not (Find-AntigravityApp)) {
+        [void] (Get-AntigravityWindowsPlatform)
+    }
 }
 
 $trustedProjects = @()
@@ -582,6 +795,11 @@ Get-ChildItem -LiteralPath (Join-Path $repoRoot '.agents/skills') -Directory |
 
 if ($Plugins) {
     Install-RecommendedPlugins
+}
+
+if ($installAntigravity) {
+    Install-AntigravityCli
+    Install-AntigravityApp
 }
 
 if ($DryRun) {

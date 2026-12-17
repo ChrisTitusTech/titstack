@@ -17,6 +17,9 @@ $previousAgentsHome = [Environment]::GetEnvironmentVariable('AGENTS_HOME', 'Proc
 $previousPluginTestLog = [Environment]::GetEnvironmentVariable('CODEX_PLUGIN_TEST_LOG', 'Process')
 $previousGitTestLog = [Environment]::GetEnvironmentVariable('AGY_GIT_TEST_LOG', 'Process')
 $previousUserProfile = [Environment]::GetEnvironmentVariable('USERPROFILE', 'Process')
+$previousLocalAppData = [Environment]::GetEnvironmentVariable('LOCALAPPDATA', 'Process')
+$previousWebTestLog = [Environment]::GetEnvironmentVariable('AGY_WEB_TEST_LOG', 'Process')
+$previousProcTestLog = [Environment]::GetEnvironmentVariable('AGY_PROC_TEST_LOG', 'Process')
 
 function Assert-Condition {
     param(
@@ -64,6 +67,14 @@ try {
             New-Item -ItemType Directory -Path $target -Force | Out-Null
             Set-Content -LiteralPath (Join-Path $target 'plugin.json') -Value "{`"name`":`"$(Split-Path -Leaf $target)`"}"
         }
+        $global:LASTEXITCODE = 0
+    }
+
+    function global:agy {
+        $global:LASTEXITCODE = 0
+    }
+
+    function global:antigravity {
         $global:LASTEXITCODE = 0
     }
 
@@ -435,6 +446,115 @@ fast_mode = true
         (Get-Item -LiteralPath $pluginsRootInstructionsPath).LinkType -ne 'SymbolicLink'
     ) 'Invalid Antigravity plugins root changed instructions'
 
+    # Verify Antigravity CLI and Desktop App detection and automatic installation.
+    Remove-Item Function:\agy -ErrorAction SilentlyContinue
+    Remove-Item Function:\antigravity -ErrorAction SilentlyContinue
+    $missingLocalAppData = Join-Path $taskTestRoot 'missing localappdata'
+    $missingHome = Join-Path $taskTestRoot 'missing home'
+    $missingCodex = Join-Path $taskTestRoot 'missing codex'
+    $missingGemini = Join-Path $taskTestRoot 'missing gemini'
+    $missingAgents = Join-Path $taskTestRoot 'missing agents'
+    New-Item -ItemType Directory -Path $missingLocalAppData -Force | Out-Null
+    New-Item -ItemType Directory -Path $missingHome -Force | Out-Null
+    $env:LOCALAPPDATA = $missingLocalAppData
+    $env:USERPROFILE = $missingHome
+    $env:CODEX_HOME = $missingCodex
+    $env:GEMINI_HOME = $missingGemini
+    $env:AGENTS_HOME = $missingAgents
+
+    $canTestMissingBootstrap = (
+        -not (Get-Command agy -ErrorAction SilentlyContinue) -and
+        -not (Get-Command antigravity -ErrorAction SilentlyContinue) -and
+        -not ($env:ProgramFiles -and (Test-Path -LiteralPath (Join-Path (Join-Path $env:ProgramFiles 'Antigravity') 'Antigravity.exe') -PathType Leaf)) -and
+        -not (${env:ProgramFiles(x86)} -and (Test-Path -LiteralPath (Join-Path (Join-Path ${env:ProgramFiles(x86)} 'Antigravity') 'Antigravity.exe') -PathType Leaf))
+    )
+
+    if ($canTestMissingBootstrap) {
+        $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+        $testPlatformDir = if ($arch -eq 'ARM64') { 'windows-arm' } else { 'windows-x64' }
+        $testAssetName = if ($arch -eq 'ARM64') { 'Antigravity-arm64.exe' } else { 'Antigravity-x64.exe' }
+
+        function global:Invoke-WebRequest {
+            param(
+                [string] $Uri,
+                [string] $OutFile,
+                [switch] $UseBasicParsing
+            )
+
+            if ($env:AGY_WEB_TEST_LOG) {
+                Add-Content -LiteralPath $env:AGY_WEB_TEST_LOG -Value $Uri
+            }
+            if ($Uri -eq 'https://antigravity.google/cli/install.ps1') {
+                $cliScript = @'
+$binDir = Join-Path (Join-Path $env:LOCALAPPDATA 'agy') 'bin'
+New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+Set-Content -LiteralPath (Join-Path $binDir 'agy.exe') -Value 'fake agy'
+'@
+                Set-Content -LiteralPath $OutFile -Value $cliScript
+                return
+            }
+            if ($Uri -eq 'https://antigravity.google/docs/getting-started.md') {
+                return [pscustomobject]@{
+                    Content = "[Download](https://storage.googleapis.com/antigravity-public/antigravity-hub/2.99.0-12345/$testPlatformDir/$testAssetName)"
+                }
+            }
+            if ($Uri -like 'https://storage.googleapis.com/antigravity-public/antigravity-hub/*') {
+                Set-Content -LiteralPath $OutFile -Value 'fake installer'
+                return
+            }
+            throw "Unexpected Invoke-WebRequest Uri: $Uri"
+        }
+
+        function global:Start-Process {
+            param(
+                [string] $FilePath,
+                [switch] $Wait,
+                [switch] $PassThru
+            )
+
+            if ($env:AGY_PROC_TEST_LOG) {
+                Add-Content -LiteralPath $env:AGY_PROC_TEST_LOG -Value $FilePath
+            }
+            $appDir = Join-Path (Join-Path $env:LOCALAPPDATA 'Programs') 'Antigravity'
+            New-Item -ItemType Directory -Path $appDir -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $appDir 'Antigravity.exe') -Value 'fake app'
+            if ($PassThru) {
+                return [pscustomobject]@{ ExitCode = 0 }
+            }
+        }
+
+        $dryWebLog = Join-Path $taskTestRoot 'dry-web.log'
+        $dryProcLog = Join-Path $taskTestRoot 'dry-proc.log'
+        $env:AGY_WEB_TEST_LOG = $dryWebLog
+        $env:AGY_PROC_TEST_LOG = $dryProcLog
+        $dryOut = (& (Join-Path $repoRoot 'scripts/install.ps1') -DryRun -Antigravity) -join "`n"
+        Assert-Condition ($dryOut -like '*would install: Antigravity CLI*') 'Dry-run did not report missing Antigravity CLI'
+        Assert-Condition ($dryOut -like '*would install: Antigravity App*') 'Dry-run did not report missing Antigravity App'
+        Assert-Condition (-not (Test-Path -LiteralPath $dryWebLog)) 'Dry-run invoked Invoke-WebRequest'
+        Assert-Condition (-not (Test-Path -LiteralPath $dryProcLog)) 'Dry-run invoked Start-Process'
+
+        $codexWebLog = Join-Path $taskTestRoot 'codex-web.log'
+        $env:AGY_WEB_TEST_LOG = $codexWebLog
+        & (Join-Path $repoRoot 'scripts/install.ps1') -Codex | Out-Null
+        Assert-Condition (-not (Test-Path -LiteralPath $codexWebLog)) '-Codex invoked Antigravity download'
+
+        $installWebLog = Join-Path $taskTestRoot 'install-web.log'
+        $installProcLog = Join-Path $taskTestRoot 'install-proc.log'
+        $env:AGY_WEB_TEST_LOG = $installWebLog
+        $env:AGY_PROC_TEST_LOG = $installProcLog
+        & (Join-Path $repoRoot 'scripts/install.ps1') -Antigravity | Out-Null
+        Assert-Condition (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $missingLocalAppData 'agy') 'bin') 'agy.exe') -PathType Leaf) 'Installer did not install missing Antigravity CLI'
+        Assert-Condition (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path $missingLocalAppData 'Programs') 'Antigravity') 'Antigravity.exe') -PathType Leaf) 'Installer did not install missing Antigravity App'
+        Assert-Condition (Test-Path -LiteralPath $installProcLog -PathType Leaf) 'Installer did not execute Antigravity App installer'
+
+        $repeatWebLog = Join-Path $taskTestRoot 'repeat-web.log'
+        $env:AGY_WEB_TEST_LOG = $repeatWebLog
+        $repeatOut = (& (Join-Path $repoRoot 'scripts/install.ps1') -Antigravity) -join "`n"
+        Assert-Condition (-not (Test-Path -LiteralPath $repeatWebLog)) 'Repeat install downloaded Antigravity again'
+        Assert-Condition ($repeatOut -like '*already installed: Antigravity CLI*') 'Repeat install did not detect installed Antigravity CLI'
+        Assert-Condition ($repeatOut -like '*already installed: Antigravity App*') 'Repeat install did not detect installed Antigravity App'
+    }
+
     Write-Output 'installer integration test passed'
 }
 finally {
@@ -480,8 +600,33 @@ finally {
         $env:USERPROFILE = $previousUserProfile
     }
 
+    if ($null -eq $previousLocalAppData) {
+        Remove-Item Env:LOCALAPPDATA -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:LOCALAPPDATA = $previousLocalAppData
+    }
+
+    if ($null -eq $previousWebTestLog) {
+        Remove-Item Env:AGY_WEB_TEST_LOG -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:AGY_WEB_TEST_LOG = $previousWebTestLog
+    }
+
+    if ($null -eq $previousProcTestLog) {
+        Remove-Item Env:AGY_PROC_TEST_LOG -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:AGY_PROC_TEST_LOG = $previousProcTestLog
+    }
+
     Remove-Item Function:\codex -ErrorAction SilentlyContinue
     Remove-Item Function:\git -ErrorAction SilentlyContinue
+    Remove-Item Function:\agy -ErrorAction SilentlyContinue
+    Remove-Item Function:\antigravity -ErrorAction SilentlyContinue
+    Remove-Item Function:\Invoke-WebRequest -ErrorAction SilentlyContinue
+    Remove-Item Function:\Start-Process -ErrorAction SilentlyContinue
 
     $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
     $normalizedTestRoot = [System.IO.Path]::GetFullPath($taskTestRoot)
