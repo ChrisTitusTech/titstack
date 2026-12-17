@@ -60,7 +60,7 @@
 12. Verify every finding against the current diff. Fix only actionable defects,
     rerun affected validation, and repeat review of the affected scope until no
     actionable findings remain. Document verified false positives without
-    changing correct code. A review-mode Codex instance reports findings
+    changing correct code. A review-mode agent or reviewer reports findings
     directly and must not launch another nested review.
 13. Commit validated, task-owned batches as work progresses under the global
     standing authorization. Push and open a ready-for-review pull request

@@ -24,8 +24,10 @@ this skill was loaded after the repository's review gate already passed.
    locations such as `~/.local/bin/coderabbit` on Linux/macOS or
    `%LOCALAPPDATA%\Programs\coderabbit\coderabbit.exe` on Windows, rejecting
    workspace, temporary, or wrapper executables; verify `authenticated: true`
-   via `"<path>" auth status --agent` without reading credential files or
-   starting interactive login), falling back to **Antigravity (`agy`) CLI** /
+   via `"<path>" auth status --agent` (also treating an unhealthy
+   `reviewCredentialStatus` such as `reauthentication_required` or
+   `refresh_unavailable`, when present, as an auth blocker) without reading
+   credential files or starting interactive login), falling back to **Antigravity (`agy`) CLI** /
    an independent review subagent or **Codex (`codex`) CLI** only when
    CodeRabbit CLI is not installed or explicitly reports rate limiting,
    exhausted quota, out of credits, or a review cap. Before running CodeRabbit
@@ -69,15 +71,19 @@ this skill was loaded after the repository's review gate already passed.
 
    Read CodeRabbit `--agent` output line by line as NDJSON and wait for the
    terminal `complete` event (`status: review_completed`). Treat
-   `review_skipped`, `action_required` (`awaiting_confirmation` for
-   `--use-credits`; never authorize credit spending without explicit permission),
-   errors, or interrupted output as incomplete rather than clean. Verify every
+   `review_skipped`, `action_required`, errors, or interrupted output as
+   incomplete rather than clean. Never pass `--use-credits` without explicit
+   user permission; if CodeRabbit emits `action_required`
+   (`awaiting_confirmation` for `--use-credits`) without explicit credit
+   authorization, treat it as exhausted included quota and switch to the
+   fallback reviewer below (recording the notice). Verify every
    finding against the current diff, fix only actionable defects, add regression
    coverage when practical, rerun affected validation, and repeat local review
    of the affected scope until a completed review finds **no actionable
    findings**. Explain verified false positives without changing correct code.
    Never launch a nested review from review mode. If local CodeRabbit CLI
-   explicitly reports rate limiting, exhausted quota, out of credits, or a
+   explicitly reports rate limiting, exhausted quota (including unauthorized
+   `awaiting_confirmation` for `--use-credits`), out of credits, or a
    review cap, fall back to `agy` CLI (headless review prompt or independent
    Antigravity review subagent) or `codex` CLI and record the reason. If the selected local
    reviewer fails for another reason (such as `authenticated: false`, an auth
@@ -140,14 +146,16 @@ report next actions.
    while local review still has unresolved actionable findings; if blocked or
    capped locally, stop and report the blockers.
 2. **Submit to hosted (when authorized):** Inspect `git status` and the
-   working-tree diff, stage task-owned changes, and verify `git diff --cached`
-   contains no secrets, credentials, debug leftovers, or unrelated changes. When
-   explicitly authorized by the user's request, resolve the repository's
-   default/target branch and ensure a feature branch first (create or check out
-   a feature branch before committing if on the default branch or detached
-   `HEAD`; never commit or push directly to `main`/`master` or the default
-   branch), commit validated, task-owned changes, push, and create or update a
-   ready-for-review pull request populated with the required PR evidence.
+   working-tree diff to confirm there are no secrets, credentials, debug
+   leftovers, or unrelated changes. When explicitly authorized by the user's
+   request, resolve the repository's default/target branch and ensure a feature
+   branch first (create or check out a feature branch before staging or
+   committing if on the default branch or detached `HEAD`; never commit or push
+   directly to `main`/`master` or the default branch). Then stage task-owned
+   changes, verify `git diff --cached` contains no secrets, credentials, debug
+   leftovers, or unrelated changes, commit validated, task-owned changes, push,
+   and create or update a ready-for-review pull request populated with the
+   required PR evidence.
 3. **Wait for hosted CI and hosted review:** Wait on the exact pushed `HEAD` SHA
    for required CI checks, GitHub mergeability state, and hosted CodeRabbit
    review to complete (verify commit SHA attachment via `headRefOid`, commit
@@ -227,9 +235,10 @@ is not proof of a limit or cap, and missing output is not a clean review.
    findings. Switching reviewers or skipping hosted CodeRabbit does not dismiss
    them.
 2. Review the complete requested change with the scope from step 4 of Workflow
-   above. For a PR, fetch its actual target and head from the base repository
-   remote, confirm the checkout matches the intended head, and run the fallback
-   reviewer against `<remote>/<target-branch>` (e.g. `agy` CLI headless review
+   above. For a PR, fetch the actual target branch from the base repository
+   remote and the actual head branch from the head/fork repository remote (per
+   `references/contributor-forks.md`), confirm the checkout matches the
+   intended head, and run the fallback reviewer against `<remote>/<target-branch>` (e.g. `agy` CLI headless review
    prompt / independent review subagent or
    `codex review --base <remote>/<target-branch>`, plus the skeptic local agent
    / structured pass). Review any uncommitted fixes as well. Do not use an empty
@@ -248,10 +257,13 @@ is not proof of a limit or cap, and missing output is not a clean review.
    latest remote PR head, `isDraft == false`, `mergeable == "MERGEABLE"`,
    `mergeStateStatus` is `CLEAN` (or `HAS_HOOKS` with passing required checks,
    or `UNSTABLE` only with verified unrelated non-required checks if allowed by
-   repo policy), required checks and approvals pass (or none are required with
-   no blocking `CHANGES_REQUESTED`), prior actionable feedback is addressed,
-   required conversations are resolved, and all other hard gates below pass.
-   Unpushed fixes are local readiness only.
+   repo policy), required checks pass, required approvals are satisfied
+   (`reviewDecision == "APPROVED"`, or repository policy requires zero
+   approvals with `reviewDecision` null/empty and no unaddressed
+   `CHANGES_REQUESTED`; a stale `CHANGES_REQUESTED` requires re-review or
+   dismissal), prior actionable feedback is addressed, required conversations
+   are resolved, and all other hard gates below pass. Unpushed fixes are local
+   readiness only.
 
 A clean fallback review (`agy` CLI / independent review subagent or `codex` CLI
 + skeptic local agent / structured pass, or an independent PR review when no
@@ -273,7 +285,7 @@ Do not report a pull request as ready to merge while any of these remain:
 
 - required CI is failed, pending, missing, or attached to an older commit
 - actionable review feedback is unresolved
-- the local review loop or a required independent review is incomplete
+- the local review loop (when a supported local reviewer is available locally) or a required independent review is incomplete
 - required manual testing is incomplete or undocumented
 - the branch contains unrelated changes, secrets, debug code, or generated junk
 - planning documents no longer match the implementation

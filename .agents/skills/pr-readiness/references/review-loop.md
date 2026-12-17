@@ -10,7 +10,9 @@ Select the local reviewer in this order:
    `PATH` or standard user install locations (`~/.local/bin/coderabbit` on
    Linux/macOS; `%LOCALAPPDATA%\Programs\coderabbit\coderabbit.exe` on Windows),
    rejecting repository, temporary, or wrapper executables. Verify
-   `authenticated: true` via `"<path>" auth status --agent` without reading
+   `authenticated: true` via `"<path>" auth status --agent` (also treating an
+   unhealthy `reviewCredentialStatus` such as `reauthentication_required` or
+   `refresh_unavailable`, when present, as an auth blocker) without reading
    credential files or starting interactive login automatically (if an installed
    `code-review` skill is present, follow its execution-context rules). Before
    running CodeRabbit CLI, inspect the selected diff scope (including tracked
@@ -53,10 +55,13 @@ Local loop rules:
   claiming a subagent ran.
 - Parse CodeRabbit `--agent` output line by line as NDJSON and wait for the
   terminal `complete` event (`status: review_completed`). A `review_skipped`
-  status, `action_required` (`awaiting_confirmation` for `--use-credits`; never
-  add `--use-credits` without explicit authorization), error, or interrupted
-  stream is not a clean review.
-- If local CodeRabbit CLI explicitly reports rate limiting, exhausted quota,
+  status, `action_required`, error, or interrupted stream is not a clean review.
+  Never add `--use-credits` without explicit authorization; if CodeRabbit emits
+  `action_required` (`awaiting_confirmation` for `--use-credits`) without
+  explicit credit authorization, treat it as exhausted included quota and switch
+  to the fallback reviewer below (recording the notice).
+- If local CodeRabbit CLI explicitly reports rate limiting, exhausted quota
+  (including unauthorized `awaiting_confirmation` for `--use-credits`),
   out of credits, or a review cap, switch to the fallback reviewer (`agy` /
   `codex` + skeptic local agent / structured pass) for that pass and record the
   reason. Treat `authenticated: false`, auth errors, or crashes as real blockers
@@ -77,8 +82,7 @@ Local loop rules:
 
 Before staging, inspect `git status` and the working-tree/untracked diff to
 confirm there are no secrets, credentials, debug leftovers, or unrelated
-changes. After staging task-owned changes, inspect `git diff --cached` before
-committing.
+changes.
 
 In keeping with global instructions, a skill alone does not grant remote write
 permission. When explicitly authorized by the user's request (for example, an
@@ -88,8 +92,9 @@ review loop):
 - Resolve the repository's default/target branch; never commit or push directly
   to `main`, `master`, or the default branch. If currently on the default
   branch or detached `HEAD`, create or check out a feature branch first.
-- Commit validated, task-owned changes (after verifying `git diff --cached` as
-  above).
+- Stage task-owned changes, inspect `git diff --cached` to confirm no secrets,
+  credentials, debug leftovers, or unrelated changes are staged, and commit
+  validated, task-owned changes.
 - Push to that feature branch and create a ready-for-review PR (if none exists
   for the branch) populated with the required PR evidence from `SKILL.md`, or
   update the existing PR.
