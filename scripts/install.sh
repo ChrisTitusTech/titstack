@@ -109,11 +109,11 @@ cleanup() {
     rm -f -- "$agy_cli_installer_script"
   fi
   if [[ -n "$agy_app_mount_dir" && -d "$agy_app_mount_dir" ]]; then
-    if command -v hdiutil >/dev/null 2>&1; then
-      hdiutil detach "$agy_app_mount_dir" -quiet 2>/dev/null || true
+    if command -v hdiutil >/dev/null 2>&1 && hdiutil detach "$agy_app_mount_dir" -quiet 2>/dev/null; then
+      agy_app_mount_dir=""
     fi
   fi
-  if [[ -n "$agy_app_staging_dir" && -d "$agy_app_staging_dir" ]]; then
+  if [[ -z "$agy_app_mount_dir" && -n "$agy_app_staging_dir" && -d "$agy_app_staging_dir" ]]; then
     rm -rf -- "$agy_app_staging_dir"
   fi
   release_plugin_lock
@@ -511,17 +511,41 @@ fetch_url() {
 detect_antigravity_cli() {
   local detected=""
 
-  if detected="$(command -v agy 2>/dev/null)"; then
+  if detected="$(command -v agy 2>/dev/null)" && [[ -f "$detected" && -x "$detected" ]]; then
     printf '%s\n' "$detected"
     return 0
   fi
 
-  if [[ -x "$HOME/.local/bin/agy" ]]; then
+  if [[ -f "$HOME/.local/bin/agy" && -x "$HOME/.local/bin/agy" ]]; then
     printf '%s\n' "$HOME/.local/bin/agy"
     return 0
   fi
 
   return 1
+}
+
+is_antigravity_ide_binary() {
+  local candidate="$1"
+  local resolved=""
+  local bin_dir=""
+  local parent_dir=""
+
+  if resolved="$(resolve_path "$candidate" 2>/dev/null)"; then
+    candidate="$resolved"
+  fi
+  bin_dir="$(dirname "$candidate")"
+  parent_dir="$(dirname "$bin_dir")"
+
+  [[ -f "$bin_dir/resources/app/product.json" || -f "$parent_dir/resources/app/product.json" ]]
+}
+
+is_complete_macos_app_bundle() {
+  local bundle="$1"
+
+  [[ -d "$bundle" ]] && {
+    [[ -f "$bundle/Contents/MacOS/Antigravity" && -x "$bundle/Contents/MacOS/Antigravity" ]] ||
+      [[ -f "$bundle/Contents/MacOS/antigravity" && -x "$bundle/Contents/MacOS/antigravity" ]]
+  }
 }
 
 detect_antigravity_app() {
@@ -533,14 +557,16 @@ detect_antigravity_app() {
   case "$host_os" in
     Darwin)
       for candidate in "/Applications/Antigravity.app" "$HOME/Applications/Antigravity.app"; do
-        if [[ -d "$candidate" ]]; then
+        if is_complete_macos_app_bundle "$candidate"; then
           printf '%s\n' "$candidate"
           return 0
         fi
       done
       ;;
     Linux)
-      if detected="$(command -v antigravity 2>/dev/null)"; then
+      if detected="$(command -v antigravity 2>/dev/null)" &&
+        [[ -f "$detected" && -x "$detected" ]] &&
+        ! is_antigravity_ide_binary "$detected"; then
         printf '%s\n' "$detected"
         return 0
       fi
@@ -551,7 +577,7 @@ detect_antigravity_app() {
         "/opt/antigravity/antigravity" \
         "/opt/Antigravity/antigravity" \
         "/opt/Antigravity/Antigravity"; do
-        if [[ -x "$candidate" ]]; then
+        if [[ -f "$candidate" && -x "$candidate" ]] && ! is_antigravity_ide_binary "$candidate"; then
           printf '%s\n' "$candidate"
           return 0
         fi
@@ -643,10 +669,7 @@ install_antigravity_app() {
 
   if "$dry_run"; then
     if [[ "$host_os" == "Darwin" ]]; then
-      target_apps_dir="/Applications"
-      if [[ ! -w "$target_apps_dir" ]]; then
-        target_apps_dir="$HOME/Applications"
-      fi
+      target_apps_dir="$HOME/Applications"
       printf '+ fetch latest Antigravity App (%s/%s) from %s and install to %s/Antigravity.app\n' \
         "$platform_dir" "$asset_name" "$agy_getting_started_url" "$target_apps_dir"
     else
@@ -678,18 +701,20 @@ install_antigravity_app() {
     agy_app_mount_dir="$agy_app_staging_dir/mount"
     mkdir -p "$agy_app_mount_dir"
     hdiutil attach "$archive_path" -nobrowse -readonly -mountpoint "$agy_app_mount_dir" >/dev/null
-    if [[ ! -d "$agy_app_mount_dir/Antigravity.app" ]]; then
-      printf 'error: Antigravity.app not found in downloaded disk image\n' >&2
+    if ! is_complete_macos_app_bundle "$agy_app_mount_dir/Antigravity.app"; then
+      printf 'error: complete Antigravity.app bundle not found in downloaded disk image\n' >&2
       exit 1
     fi
-    target_apps_dir="/Applications"
-    if [[ ! -w "$target_apps_dir" ]]; then
-      target_apps_dir="$HOME/Applications"
-      mkdir -p "$target_apps_dir"
+    target_apps_dir="$HOME/Applications"
+    if [[ -e "$target_apps_dir/Antigravity.app" || -L "$target_apps_dir/Antigravity.app" ]]; then
+      printf 'error: incomplete Antigravity.app already exists at %s/Antigravity.app\n' "$target_apps_dir" >&2
+      exit 1
     fi
+    mkdir -p "$target_apps_dir"
     cp -R "$agy_app_mount_dir/Antigravity.app" "$target_apps_dir/Antigravity.app"
-    hdiutil detach "$agy_app_mount_dir" -quiet || true
-    agy_app_mount_dir=""
+    if hdiutil detach "$agy_app_mount_dir" -quiet; then
+      agy_app_mount_dir=""
+    fi
     printf 'installed: Antigravity App (%s/Antigravity.app)\n' "$target_apps_dir"
   else
     extract_dir="$agy_app_staging_dir/extract"
@@ -716,11 +741,16 @@ install_antigravity_app() {
     ln -sf "$install_dir/$bin_name" "$HOME/.local/bin/antigravity"
     desktop_entry="$HOME/.local/share/applications/antigravity.desktop"
     if [[ ! -e "$desktop_entry" && ! -L "$desktop_entry" ]]; then
+      local escaped_exec_path="$HOME/.local/bin/antigravity"
+      escaped_exec_path="${escaped_exec_path//\\/\\\\}"
+      escaped_exec_path="${escaped_exec_path//\"/\\\"}"
+      escaped_exec_path="${escaped_exec_path//\$/\\\$}"
+      escaped_exec_path="${escaped_exec_path//\`/\\\`}"
       cat >"$desktop_entry" <<EOF
 [Desktop Entry]
 Name=Antigravity
 Comment=Google Antigravity Desktop App
-Exec=$HOME/.local/bin/antigravity %U
+Exec="$escaped_exec_path" %U
 Terminal=false
 Type=Application
 Categories=Development;
@@ -729,8 +759,10 @@ EOF
     printf 'installed: Antigravity App (%s)\n' "$HOME/.local/bin/antigravity"
   fi
 
-  rm -rf -- "$agy_app_staging_dir"
-  agy_app_staging_dir=""
+  if [[ -z "$agy_app_mount_dir" ]]; then
+    rm -rf -- "$agy_app_staging_dir"
+    agy_app_staging_dir=""
+  fi
 }
 
 # Validate or render all managed config targets before changing any files.
@@ -819,6 +851,10 @@ if "$install_antigravity"; then
       if [[ "$(uname -s)" == "Darwin" ]]; then
         if ! command -v hdiutil >/dev/null 2>&1; then
           printf 'error: hdiutil is required to install Antigravity App on macOS\n' >&2
+          exit 1
+        fi
+        if [[ -e "$HOME/Applications/Antigravity.app" || -L "$HOME/Applications/Antigravity.app" ]]; then
+          printf 'error: incomplete Antigravity.app already exists at %s/Applications/Antigravity.app\n' "$HOME" >&2
           exit 1
         fi
       else

@@ -10,7 +10,6 @@ test_user_home="$task_test_root/user home"
 test_github_repo="$test_user_home/github/nested/project"
 python_cmd=""
 python_seen=0
-cleanup_macos_app=false
 
 for candidate in python3 python; do
   if ! command -v "$candidate" >/dev/null 2>&1; then
@@ -24,9 +23,6 @@ for candidate in python3 python; do
 done
 
 cleanup() {
-  if "$cleanup_macos_app" && [[ -d "/Applications/Antigravity.app" ]]; then
-    rm -rf -- "/Applications/Antigravity.app"
-  fi
   if [[ -d "$task_test_root" && "$(basename "$task_test_root")" == titstack-install-test.* ]]; then
     rm -rf -- "$task_test_root"
   fi
@@ -76,7 +72,9 @@ cat >"$fake_bin/antigravity" <<'EOF'
 exit 0
 EOF
 chmod +x "$fake_bin/antigravity"
-mkdir -p "$test_user_home/Applications/Antigravity.app"
+mkdir -p "$test_user_home/Applications/Antigravity.app/Contents/MacOS"
+printf '#!/usr/bin/env bash\nexit 0\n' >"$test_user_home/Applications/Antigravity.app/Contents/MacOS/Antigravity"
+chmod +x "$test_user_home/Applications/Antigravity.app/Contents/MacOS/Antigravity"
 base_path="$PATH"
 export PATH="$fake_bin:$PATH"
 
@@ -579,7 +577,9 @@ if [[ "$action" == "attach" ]]; then
     fi
     shift
   done
-  mkdir -p "$mount_point/Antigravity.app"
+  mkdir -p "$mount_point/Antigravity.app/Contents/MacOS"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$mount_point/Antigravity.app/Contents/MacOS/Antigravity"
+  chmod +x "$mount_point/Antigravity.app/Contents/MacOS/Antigravity"
 fi
 EOF
       chmod +x "$bootstrap_bin/hdiutil"
@@ -667,9 +667,6 @@ EOF
 
     # Real --antigravity install installs both CLI and Desktop App when missing.
     install_curl_log="$task_test_root/install-curl.log"
-    if [[ "$host_os" == "Darwin" && -w "/Applications" ]]; then
-      cleanup_macos_app=true
-    fi
     PATH="$bootstrap_path" HOME="$missing_home" \
       CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
       AGY_CURL_TEST_LOG="$install_curl_log" AGY_TEST_PLATFORM_DIR="$test_platform_dir" \
@@ -683,6 +680,11 @@ EOF
       assert_link "$missing_home/.local/bin/antigravity" "$missing_home/.local/share/antigravity/antigravity"
       [[ -f "$missing_home/.local/share/applications/antigravity.desktop" ]] ||
         fail "installer did not create Antigravity desktop entry on Linux"
+      grep -Fqx "Exec=\"$missing_home/.local/bin/antigravity\" %U" "$missing_home/.local/share/applications/antigravity.desktop" ||
+        fail "installer did not quote Exec path in Antigravity desktop entry"
+    else
+      [[ -x "$missing_home/Applications/Antigravity.app/Contents/MacOS/Antigravity" ]] ||
+        fail "installer did not install Antigravity.app into user Applications on macOS"
     fi
     grep -Fqx 'https://antigravity.google/cli/install.sh' "$install_curl_log" ||
       fail "installer did not fetch Antigravity CLI install script"

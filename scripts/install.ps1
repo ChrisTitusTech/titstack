@@ -468,11 +468,43 @@ function Find-AntigravityCli {
     return $null
 }
 
+function Test-AntigravityIdeBinary {
+    param(
+        [Parameter(Mandatory)]
+        [string] $Path
+    )
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return $false
+    }
+
+    $binDir = Split-Path -Parent $Path
+    $parentDir = Split-Path -Parent $binDir
+    $ideMarkers = @(
+        (Join-Path (Join-Path (Join-Path $binDir 'resources') 'app') 'product.json')
+    )
+    if ($parentDir) {
+        $ideMarkers += (Join-Path (Join-Path (Join-Path $parentDir 'resources') 'app') 'product.json')
+    }
+    foreach ($marker in $ideMarkers) {
+        if (Test-Path -LiteralPath $marker -PathType Leaf) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Find-AntigravityApp {
     $cmd = Get-Command antigravity -ErrorAction SilentlyContinue
     if ($cmd) {
-        if ($cmd.Source) { return $cmd.Source }
-        return $cmd.Name
+        if ($cmd.Source) {
+            if (-not (Test-AntigravityIdeBinary -Path $cmd.Source)) {
+                return $cmd.Source
+            }
+        }
+        else {
+            return $cmd.Name
+        }
     }
 
     $candidates = New-Object System.Collections.Generic.List[string]
@@ -486,7 +518,7 @@ function Find-AntigravityApp {
     }
 
     foreach ($candidate in $candidates) {
-        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and -not (Test-AntigravityIdeBinary -Path $candidate)) {
             return $candidate
         }
     }
