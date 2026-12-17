@@ -71,6 +71,10 @@ Local loop rules:
   change correct code for verified false positives.
 - Repeat until a completed local review run from the reviewer selected in step 1
   and an independent skeptic local pass both report zero actionable findings.
+  If no supported local review CLI or independent review subagent is available
+  locally, complete the skeptic pass with zero actionable findings, record the
+  skipped local reviewer in the PR evidence, and require an independent PR
+  review before merge.
 - **Anti-oscillation guard:** If the same finding or two conflicting reviewer
   preferences repeat across 2 consecutive rounds without net progress, stop
   early and escalate to the user instead of burning remaining rounds.
@@ -154,8 +158,9 @@ Polling and skip rules:
   reports rate limiting, exhausted quota, out of credits, or a PR/account review
   cap, **skip waiting for hosted CodeRabbit immediately** and switch to
   `## CodeRabbit rate-limit, credit, or cap fallback` in `SKILL.md`.
-- Stop waiting if hosted review has not completed within ~30 minutes and report
-  the pending status.
+- Stop waiting if any required hosted gate (required CI checks, GitHub
+  mergeability, or hosted review) has not completed within ~30 minutes and
+  report which gate remains pending.
 
 ## 4. Hosted fix loop
 

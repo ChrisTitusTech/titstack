@@ -140,11 +140,15 @@ report next actions.
    cases, and regressions on the diff. Verify every finding against the code,
    fix actionable defects, rerun validation, and repeat local review until a
    completed pass from the selected local reviewer and an independent skeptic
-   local pass both report **zero actionable findings** (cap at 10 local rounds;
-   stop early and escalate if the same finding or conflicting preferences repeat
-   across 2 consecutive rounds without net progress). Never push to hosted
-   while local review still has unresolved actionable findings; if blocked or
-   capped locally, stop and report the blockers.
+   local pass both report **zero actionable findings** (if no supported local
+   review CLI or independent review subagent is available locally, complete the
+   skeptic pass with zero actionable findings, record the skipped local reviewer
+   in the PR evidence, and require an independent PR review before merge; cap at
+   10 local rounds and stop early and escalate if the same finding or
+   conflicting preferences repeat across 2 consecutive rounds without net
+   progress). Never push to hosted while local review still has unresolved
+   actionable findings; if blocked or capped locally, stop and report the
+   blockers.
 2. **Submit to hosted (when authorized):** Inspect `git status` and the
    working-tree diff to confirm there are no secrets, credentials, debug
    leftovers, or unrelated changes. When explicitly authorized by the user's
