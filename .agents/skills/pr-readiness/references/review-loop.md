@@ -96,9 +96,16 @@ review loop):
 - Resolve the repository's default/target branch; never commit or push directly
   to `main`, `master`, or the default branch. If currently on the default
   branch or detached `HEAD`, create or check out a feature branch first.
-- Stage task-owned changes, inspect `git diff --cached` to confirm no secrets,
-  credentials, debug leftovers, or unrelated changes are staged, and commit
-  validated, task-owned changes.
+- Stage any task-owned working-tree changes, inspect `git diff --cached` to
+  confirm no secrets, credentials, debug leftovers, or unrelated changes are
+  staged, and commit validated, task-owned changes only when `git diff --cached`
+  is non-empty (for an already committed branch with nothing staged, skip the
+  commit).
+- Before pushing, compare the complete branch against its target
+  (`git log <target>..HEAD` and `git diff <target>...HEAD`) to verify there are
+  no secrets, credentials, debug leftovers, or commits outside the task; if any
+  are present, do not push (remove secrets/debug leftovers, move task commits to
+  a clean branch, or stop and report them).
 - Push to that feature branch and create a ready-for-review PR (if none exists
   for the branch) populated with the required PR evidence from `SKILL.md`, or
   update the existing PR.

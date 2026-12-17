@@ -155,11 +155,17 @@ report next actions.
    request, resolve the repository's default/target branch and ensure a feature
    branch first (create or check out a feature branch before staging or
    committing if on the default branch or detached `HEAD`; never commit or push
-   directly to `main`/`master` or the default branch). Then stage task-owned
-   changes, verify `git diff --cached` contains no secrets, credentials, debug
-   leftovers, or unrelated changes, commit validated, task-owned changes, push,
-   and create or update a ready-for-review pull request populated with the
-   required PR evidence.
+   directly to `main`/`master` or the default branch). Stage any task-owned
+   working-tree changes, inspect `git diff --cached` to confirm no secrets,
+   credentials, debug leftovers, or unrelated changes are staged, and commit
+   only when `git diff --cached` is non-empty (skip committing on an already
+   committed branch with nothing staged). Before pushing, inspect the full
+   branch against its target (`git log <target>..HEAD` and
+   `git diff <target>...HEAD`) to verify there are no secrets, credentials,
+   debug leftovers, or commits outside the task; if any are present, do not push
+   (remove secrets/debug leftovers, move task commits to a clean branch, or stop
+   and report them). Then push and create or update a ready-for-review pull
+   request populated with the required PR evidence.
 3. **Wait for hosted CI and hosted review:** Wait on the exact pushed `HEAD` SHA
    for required CI checks, GitHub mergeability state, and hosted CodeRabbit
    review to complete (verify commit SHA attachment via `headRefOid`, commit
