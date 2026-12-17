@@ -53,9 +53,12 @@
     request includes both. Requesting a full **"review loop"** runs the
     end-to-end cycle: loop local validation and local review until clean first,
     then (when authorized to commit, push, and open/update the PR) submit to
-    hosted, wait for hosted CI and hosted review on the pushed SHA, fix any
-    hosted findings (re-running local review before pushing), and stop only when
-    clean and approved.
+    hosted, wait for hosted CI and hosted review on the pushed SHA (preferring
+    `scripts/pr-wait.py` from the `pr-readiness` skill directory when Python
+    and `gh` are available), fix verified `blocker` and `should` findings (avoiding nit
+    churn and scope creep, and re-running local review before pushing), apply
+    the WIP-on-pushback guard if the user questions an open PR, and stop only
+    when clean and approved.
 
 12. Verify every finding against the current diff. Fix only actionable defects,
     rerun affected validation, and repeat review of the affected scope until no
@@ -65,8 +68,9 @@
 13. Commit validated, task-owned batches as work progresses under the global
     standing authorization. Push and open a ready-for-review pull request
     only when authorized. Create or leave a draft only when the user explicitly
-    requests one. If known gates remain, stop before opening the pull request
-    and report the blockers.
+    requests one or when applying the WIP-on-pushback guard after user pushback
+    on an already-open PR. If known gates remain, stop before opening the pull
+    request and report the blockers.
 14. Require CI validation, applicable security checks, and a fresh independent
     review on the latest commit (plus one completed local review loop using the
     reviewer selected in step 11 when a supported local review CLI is
