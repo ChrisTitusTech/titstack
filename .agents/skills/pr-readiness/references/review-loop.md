@@ -53,6 +53,26 @@ Local loop rules:
   are unavailable in the active host or CLI, perform an explicit separate
   structured skeptic pass (or run a distinct second local reviewer) instead of
   claiming a subagent ran.
+- **Optional multi-model council skeptic pass:** When explicitly requested by
+  the user or for high-risk security, auth, concurrency, or architecture
+  changes in a harness that supports multiple models/providers, you may run
+  2-3 fresh read-only skeptic delegates in parallel on distinct models/providers
+  (never nested from review mode). Wait for all delegates in the round to
+  complete and verify every finding against the codebase before editing any
+  files, then reconcile verified defects into one minimal fix batch.
+- **Severity classification (`blocker` / `should` / `nit`) and scope guard:**
+  Independently classify every verified finding before editing:
+  - `blocker`: breaks intent, security/privacy, correctness, or required gates.
+  - `should`: real bug, broken caller, edge-case regression, or spec/contract
+    mismatch users or agents will hit.
+  - `nit`: style preferences, minor phrasing tweaks, speculative helpers, or
+    bare "add a test" asks without a realistic uncovered regression path.
+  Make the smallest safe fix for `blocker` and `should` findings (prefer
+  deleting or narrowing code over adding helpers, caches, or options). Do not
+  change correct code for verified false positives or chase pure `nit` findings.
+  Check `git diff --shortstat <target>` after each fix batch; if review-driven
+  edits start growing the PR meaningfully beyond task scope, stop immediately
+  and check with the user before continuing.
 - Parse CodeRabbit `--agent` output line by line as NDJSON and wait for the
   terminal `complete` event (`status: review_completed`). A `review_skipped`
   status, `action_required`, error, or interrupted stream is not a clean review.
@@ -66,21 +86,21 @@ Local loop rules:
   `codex` + skeptic local agent / structured pass) for that pass and record the
   reason. Treat `authenticated: false`, auth errors, or crashes as real blockers
   rather than falling back.
-- Verify every finding from both the local review CLI and the skeptic local
-  agent against the actual code before editing. Fix actionable defects; do not
-  change correct code for verified false positives.
 - Repeat until a completed local review run from the reviewer selected in step 1
-  and an independent skeptic local pass both report zero actionable findings.
-  If no supported local review CLI or independent review subagent is available
-  locally, complete the skeptic pass with zero actionable findings, record the
-  skipped local reviewer in the PR evidence, and require an independent PR
-  review before merge.
+  and an independent skeptic local pass (or council) both report zero `blocker`
+  or `should` findings. Stop early if a round produces only `nit` findings or
+  when edits since the last clean round were non-behavioral comment/formatting
+  adjustments. If no supported local review CLI or independent review subagent
+  is available locally, complete the skeptic pass with zero `blocker` or
+  `should` findings, record the skipped local reviewer in the PR evidence, and
+  require an independent PR review before merge.
 - **Anti-oscillation guard:** If the same finding or two conflicting reviewer
   preferences repeat across 2 consecutive rounds without net progress, stop
   early and escalate to the user instead of burning remaining rounds.
 - **Hard gate before submit:** Do not push or open/update a PR while local
-  validation fails or local review still has actionable findings. Cap at **10
-  local rounds**; if still not clean, stop and report remaining findings.
+  validation fails or local review still has unresolved `blocker` or `should`
+  findings. Cap at **10 local rounds**; if still not clean, stop and report
+  remaining findings.
 
 ## 2. Submit to hosted
 
@@ -117,8 +137,38 @@ and follow `contributor-forks.md`.)
 
 ## 3. Wait for hosted CI and hosted review
 
-Check CI, GitHub mergeability, and hosted review specifically against the pushed
-`HEAD` SHA:
+Prefer running the bundled cross-platform event watcher (`scripts/pr-wait.py`
+inside this skill's directory: `~/.agents/skills/pr-readiness/scripts/pr-wait.py`
+when user-installed, or `.agents/skills/pr-readiness/scripts/pr-wait.py` when
+repo-local) as a single background command so you wake once when the PR is
+clean or needs action instead of spending multiple polling turns:
+
+```bash
+python3 "<skill-dir>/scripts/pr-wait.py" <pr-number> \
+  --sha <pushed-sha> [--repo <owner>/<repo>] \
+  [--interval 30] [--timeout 1800] [--stall-timeout 300]
+```
+
+On Windows, invoke with `py -3` or `python`. `pr-wait.py` verifies exact-SHA
+`headRefOid`, paginated `check-runs`, commit `status`, paginated `reviews`, and
+GraphQL `reviewThreads`; when GraphQL quota is low (`gh api rate_limit`
+`resources.graphql.remaining < 100`) or rate-limited, it falls back to REST
+automatically (and reports `threads_unchecked_rest_fallback` rather than
+falsely claiming zero unresolved threads). Exit codes:
+
+- `0`: PR is clean and approved on the exact expected SHA (`clean_and_approved`).
+- `1`: Action needed; inspect stdout JSON `reason` (`checks_failed`,
+  `unresolved_threads`, `changes_requested`, `review_required`, `blocked`,
+  `unstable`, `merge_conflict`, `behind_base`, `coderabbit_rate_limited`,
+  `coderabbit_paused_or_skipped`, `review_stalled`, `head_changed`, `draft`,
+  `merged`, `closed`, `timeout`, `threads_unchecked_rest_fallback`, `waiting`
+  when `--once` runs while gates are pending, or `api_error`). Pass
+  `--no-require-coderabbit` only when CodeRabbit is not configured for the
+  repository or after switching to the rate-limit/credit/cap fallback.
+- `2`: Usage error or missing `gh`.
+
+When Python or `pr-wait.py` is unavailable, check CI, GitHub mergeability, and
+hosted review directly against the pushed `HEAD` SHA:
 
 - **PR mergeability & review decision:**
   `gh pr view <pr-number> [-R <owner>/<repo>] --json isDraft,mergeable,mergeStateStatus,reviewDecision,headRefOid,baseRefName`
@@ -151,11 +201,16 @@ Check CI, GitHub mergeability, and hosted review specifically against the pushed
 
 Polling and skip rules:
 
-- In Antigravity, use the built-in `schedule` timer (60-90 second intervals) to
-  check again instead of blocking shell `sleep` loops. In hosts without a
-  scheduler tool (such as Codex CLI), use short bounded interval checks within
-  command tool timeouts or surface the pending state for follow-up instead of
-  long blocking `sleep` loops.
+- Prefer `scripts/pr-wait.py` in a single background command when Python and
+  `gh` are available. Otherwise, in Antigravity, use the built-in `schedule`
+  timer (60-90 second intervals) to check again instead of blocking shell
+  `sleep` loops; in hosts without a scheduler tool (such as Codex CLI), use
+  short bounded interval checks within command tool timeouts or surface the
+  pending state for follow-up. If GitHub GraphQL rate limits are low
+  (`gh api rate_limit --jq .resources.graphql`), switch metadata/check polling
+  to REST endpoints (`repos/<owner>/<repo>/pulls/<pr-number>`,
+  `commits/<sha>/check-runs`, `pulls/<pr-number>/reviews`) while remembering
+  that REST alone does not prove GraphQL thread resolution.
 - **Stalled or skipped review check:** If no hosted review is in progress or
   completed for the new SHA after ~3-5 minutes (and no limit/cap notice is
   present), check whether hosted CodeRabbit is paused or skipped; when
@@ -179,7 +234,22 @@ Inspect `mergeable`, `mergeStateStatus`, `reviewDecision`, every unresolved
 review thread (including threads GitHub marks outdated), and any failed CI check
 on the latest SHA:
 
-1. **Branch drift or conflicts (`BEHIND` / `DIRTY`):** Resolve the base
+1. **WIP-on-pushback guard:** If the PR is already open and the user pushes
+   back on the diff (disagrees, requests changes, or questions the approach):
+   - When authorized for remote PR actions, check first that the PR is still
+     open (if already merged or closed, stop and report). Immediately convert
+     it to draft (`gh pr ready <pr-number> [-R <owner>/<repo>] --undo` when
+     supported by repository plan/permissions), prefix the title with `WIP:` if
+     not already prefixed (`gh pr edit <pr-number> --title "WIP: ..."`), and
+     disable auto-merge (`gh pr merge <pr-number> --disable-auto`) or remove
+     from any merge queue if enabled before investigating or editing.
+   - Keep draft + `WIP:` while iterating or if handing back unresolved. Once
+     the pushback is resolved, validated, and pushed, remove the `WIP:` prefix
+     and run `gh pr ready <pr-number>` so hosted CI and review bots run before
+     reporting clean.
+   - When remote writes are not authorized, report that the open PR should be
+     marked draft/`WIP:` manually before iterating.
+2. **Branch drift or conflicts (`BEHIND` / `DIRTY`):** Resolve the base
    repository remote (`origin` for same-repo PRs, or the upstream base remote per
    `contributor-forks.md`), run `git fetch <remote> <target-branch>` first, then
    merge `<remote>/<target-branch>` (prefer a normal merge commit over rebasing;
@@ -193,34 +263,42 @@ on the latest SHA:
    use `<remote>/<target-branch>..HEAD`) to verify no secrets, credentials,
    debug leftovers, or unrelated changes are being published; stop if any are
    found or coverage cannot be established. Then push (when authorized).
-2. **Inspect threads, `UNSTABLE` checks, & CI failures:** Read the referenced
-   files locally and independently verify whether each issue (including any
-   failing non-required check causing `UNSTABLE`) is a real defect.
-3. **Batch actionable defects per round:** Apply minimal safe fixes for **all**
-   verified actionable findings from the current hosted round in one batch,
-   rerun local validation and local review on the fix batch until clean, stage
-   task-owned fixes, inspect `git diff --cached`, and commit once. Before
-   pushing, inspect all outgoing commit contents (`git log -p --cc '@{u}..HEAD'`
-   and `git diff <target>...HEAD`; if no upstream is configured, use
+3. **Inspect threads, `UNSTABLE` checks, & CI failures:** Read the referenced
+   files locally, independently verify each item (including any failing
+   non-required check causing `UNSTABLE`), and classify it as `blocker`,
+   `should`, or `nit`.
+4. **Batch `blocker` and `should` defects per round:** Apply minimal safe fixes
+   for **all** verified `blocker` and `should` findings from the current hosted
+   round in one batch (prefer deleting or narrowing code over adding helpers or
+   low-value tests). Check `git diff --shortstat <target>` after applying
+   fixes; if review-driven edits start growing the PR meaningfully beyond task
+   scope, stop and check with the user before pushing. Rerun local validation
+   and local review on the fix batch until clean, stage task-owned fixes,
+   inspect `git diff --cached`, and commit once. Before pushing, inspect all
+   outgoing commit contents (`git log -p --cc '@{u}..HEAD'` and
+   `git diff <target>...HEAD`; if no upstream is configured, use
    `<target>..HEAD`) to verify no secrets, credentials, debug leftovers, or
    unrelated changes are being published; stop if any are found or coverage
    cannot be established. Then push once (when authorized; do not push one
-   commit per finding). Let hosted CodeRabbit auto-resolve fixed threads on the next push
-   (do not spam per-issue replies). Update the PR description if fixes materially
-   changed the approach, validation checks, or known limitations.
-4. **Already-fixed or outdated unresolved threads:** If a thread (including one
+   commit per finding). Let hosted CodeRabbit auto-resolve fixed threads on the
+   next push (do not spam per-issue replies). Update the PR description if
+   fixes materially changed the approach, validation checks, or known
+   limitations.
+5. **Already-fixed or outdated unresolved threads:** If a thread (including one
    marked outdated) was already fixed in code yet remains `isResolved == false`
    (e.g., CodeRabbit did not auto-resolve, hit a limit on the fix push, or a
    human opened the thread), verify the fix in the current code; when authorized
    for remote thread actions, post a brief reply citing the fixing commit SHA
    and resolve the thread (otherwise report the open thread as a blocker if
    conversation resolution is required).
-5. **Verified false positive:** Leave correct code unchanged. When authorized for
-   remote thread actions, post a brief, factual reply on the thread explaining
-   why it does not apply and resolve the thread (otherwise leave the thread
-   unedited and report the still-open thread as a blocker if required
-   conversations must be resolved).
-6. **Human-only or conversation-resolution blockers:** If `reviewDecision` is
+6. **Verified false positives or pure `nit` / out-of-scope bot suggestions:**
+   Leave correct code unchanged (when no repository policy or human reviewer
+   requires the change). When authorized for remote thread actions, post a
+   brief, factual reply on the thread explaining why it does not apply or is
+   deferred and resolve the thread (otherwise leave the thread unedited and
+   report the still-open thread as a blocker if required conversations must be
+   resolved).
+7. **Human-only or conversation-resolution blockers:** If `reviewDecision` is
    `CHANGES_REQUESTED` / `REVIEW_REQUIRED` or `mergeStateStatus` is `BLOCKED`
    due to non-actionable open threads or required human re-review, report the
    exact blocker instead of assuming fixes cleared it.

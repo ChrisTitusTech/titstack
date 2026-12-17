@@ -142,8 +142,10 @@ $requiredFiles = @(
     'scripts/test-install.ps1'
     'scripts/test-install.sh'
     'scripts/test-photocraft-mcp.py'
+    'scripts/test-pr-wait.py'
     'scripts/validate.ps1'
     'scripts/validate.sh'
+    '.agents/skills/pr-readiness/scripts/pr-wait.py'
 )
 
 foreach ($relative in $requiredFiles) {
@@ -332,6 +334,26 @@ if duplicates:
     if ($dupRes.ExitCode -ne 0) {
         if ($dupRes.Output) { [Console]::Error.WriteLine($dupRes.Output) }
         Add-ValidationError 'root and global AGENTS.md files contain duplicate rules'
+    }
+    $pySyntaxRes = Invoke-Python -PythonCommand $pythonCmd -Arguments @(
+        '-B',
+        '-c',
+        "import ast, pathlib, sys; [ast.parse(pathlib.Path(p).read_text(encoding='utf-8'), filename=p) for p in sys.argv[1:]]",
+        (Join-Path $repoRoot '.agents/skills/pr-readiness/scripts/pr-wait.py'),
+        (Join-Path $repoRoot 'scripts/test-pr-wait.py')
+    )
+    if ($pySyntaxRes.ExitCode -ne 0) {
+        if ($pySyntaxRes.Output) { [Console]::Error.WriteLine($pySyntaxRes.Output) }
+        Add-ValidationError 'Python syntax validation failed for pr-wait'
+    }
+
+    $prWaitTestRes = Invoke-Python -PythonCommand $pythonCmd -Arguments @(
+        '-B',
+        (Join-Path $repoRoot 'scripts/test-pr-wait.py')
+    )
+    if ($prWaitTestRes.ExitCode -ne 0) {
+        if ($prWaitTestRes.Output) { [Console]::Error.WriteLine($prWaitTestRes.Output) }
+        Add-ValidationError 'pr-wait unit tests failed'
     }
 }
 

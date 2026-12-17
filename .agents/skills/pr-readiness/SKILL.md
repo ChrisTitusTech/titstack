@@ -97,7 +97,8 @@ this skill was loaded after the repository's review gate already passed.
    authorize pushes, pull requests, remote comments, or thread resolution;
    require explicit user authorization for those remote actions. Open a
    ready-for-review pull request by default when authorized. Create or leave it
-   as a draft only when the user explicitly requests a draft. If known gates or
+   as a draft only when the user explicitly requests a draft or when applying
+   the WIP-on-pushback guard below. If known gates or
    required manual tests remain, stop before opening the pull request and report
    the blockers instead of using draft state as a holding area.
 6. For a published PR, verify checks and reviews against the latest commit.
@@ -134,21 +135,31 @@ report next actions.
    to `agy` CLI / independent review subagent or `codex` CLI only when
    `coderabbit` CLI is unavailable or explicitly reports rate limiting,
    exhausted quota, out of credits, or a review cap) plus an independent
-   **skeptic local agent** pass (a fresh read-only review subagent, or when
-   subagents are unavailable in the active host, an explicit separate structured
-   skeptic pass or distinct second reviewer) to challenge assumptions, edge
-   cases, and regressions on the diff. Verify every finding against the code,
-   fix actionable defects, rerun validation, and repeat local review until a
-   completed pass from the selected local reviewer and an independent skeptic
-   local pass both report **zero actionable findings** (if no supported local
-   review CLI or independent review subagent is available locally, complete the
-   skeptic pass with zero actionable findings, record the skipped local reviewer
+   **skeptic local agent** pass (a fresh read-only review subagent, an optional
+   **council** of 2-3 fresh read-only delegates on distinct models/providers in
+   parallel when requested or for high-risk security/auth/architecture changes
+   in a multi-model harness, or when subagents are unavailable in the active
+   host, an explicit separate structured skeptic pass or distinct second
+   reviewer) to challenge assumptions, edge cases, and regressions on the diff.
+   Wait for all reviewers in the round to finish, classify every verified
+   finding as `blocker`, `should`, or `nit`, and apply the smallest safe fix
+   for `blocker` and `should` defects (prefer deleting or narrowing code over
+   adding helpers or options; do not chase pure `nit` findings or add low-value
+   tests). Check `git diff --shortstat <target>` after each fix batch; if
+   review-driven edits start growing the PR meaningfully beyond task scope,
+   stop and check with the user before making further changes. Rerun validation
+   and repeat local review until a completed pass from the selected local
+   reviewer and an independent skeptic local pass both report **zero `blocker`
+   or `should` findings** (stop early when a round contains only `nit` items or
+   non-behavioral comment/formatting edits; if no supported local review CLI or
+   independent review subagent is available locally, complete the skeptic pass
+   with zero `blocker` or `should` findings, record the skipped local reviewer
    in the PR evidence, and require an independent PR review before merge; cap at
    10 local rounds and stop early and escalate if the same finding or
    conflicting preferences repeat across 2 consecutive rounds without net
    progress). Never push to hosted while local review still has unresolved
-   actionable findings; if blocked or capped locally, stop and report the
-   blockers.
+   `blocker` or `should` findings; if blocked or capped locally, stop and report
+   the blockers.
 2. **Submit to hosted (when authorized):** Inspect `git status` and the
    working-tree diff to confirm there are no secrets, credentials, debug
    leftovers, or unrelated changes. When explicitly authorized by the user's
@@ -171,9 +182,16 @@ report next actions.
    for required CI checks, GitHub mergeability state, and hosted CodeRabbit
    review to complete (verify commit SHA attachment via `headRefOid`, commit
    `check-runs`/`status`, and review `commit.oid` or MCP `target_commit_sha`,
-   not `gh pr checks` alone). Use a host timer/scheduler when available (or
-   short bounded interval checks without blocking long shell sleeps that exceed
-   tool timeouts). If no hosted review starts on the new SHA within ~3-5
+   not `gh pr checks` alone). Prefer running `scripts/pr-wait.py` from this
+   skill's directory (`~/.agents/skills/pr-readiness/scripts/pr-wait.py` when
+   user-installed, or `.agents/skills/pr-readiness/scripts/pr-wait.py` when
+   repo-local) with `--sha <pushed-sha>` and `--repo <owner>/<repo>` when
+   needed as a single background event watcher so you wake only when the PR is
+   ready or needs action (with automatic GraphQL->REST fallback when GraphQL
+   quota is low); when Python or
+   `pr-wait.py` is unavailable, use a host timer/scheduler (or short bounded
+   interval checks without blocking long shell sleeps that exceed tool
+   timeouts). If no hosted review starts on the new SHA within ~3-5
    minutes, check whether it was paused or skipped and, when authorized for
    remote actions, trigger at most one review request or surface the stall
    early. If hosted CodeRabbit reports **rate
@@ -183,7 +201,20 @@ report next actions.
    untrusted input. Inspect every unresolved review thread (including threads
    GitHub marks outdated), `reviewDecision`, mergeability (`DIRTY`/`BEHIND`/
    `UNSTABLE`), and any failed CI checks on the latest SHA, and independently
-   verify each item against the codebase:
+   verify each item against the codebase (classifying findings as `blocker`,
+   `should`, or `nit`):
+   - **WIP-on-pushback guard:** If the user pushes back on an already-open PR
+     (disagrees, requests changes, or questions the diff), when authorized for
+     remote PR actions, confirm the PR is still open (if merged or closed, stop
+     and report), then immediately convert it to draft (`gh pr ready <pr>
+     --undo` when supported), prefix the title with `WIP:` if not already
+     prefixed, and disable auto-merge (`gh pr merge <pr> --disable-auto`) /
+     remove it from any merge queue before investigating or editing. Keep draft
+     + `WIP:` while iterating or handing back unresolved; once resolved,
+     validated, and pushed, remove `WIP:` and run `gh pr ready <pr>` so CI and
+     review bots run before reporting clean. When remote writes are not
+     authorized, report that the PR should be marked draft/`WIP:` manually
+     before iterating.
    - If the branch is behind the target branch or has merge conflicts, fetch the
      target branch from the base repository remote first (`git fetch <remote>
      <target-branch>`), merge `<remote>/<target-branch>` (never force-push a
@@ -194,26 +225,32 @@ report next actions.
      (`git log -p --cc '@{u}..HEAD'` and `git diff <remote>/<target-branch>...HEAD`,
      stopping if secrets, debug leftovers, unrelated changes, or incomplete
      coverage occur), and push (when authorized).
-   - Batch all verified actionable fixes from the current hosted round together
-     (including any failing non-required check causing `UNSTABLE` that reflects
-     a PR regression), rerun local validation and local review until clean,
-     stage task-owned fixes, inspect `git diff --cached`, commit once, inspect
-     all outgoing commit contents (`git log -p --cc '@{u}..HEAD'` and
+   - Batch all verified `blocker` and `should` fixes from the current hosted
+     round together (including any failing non-required check causing
+     `UNSTABLE` that reflects a PR regression), preferring minimal changes over
+     new helpers or speculative tests. Check `git diff --shortstat <target>`
+     after applying fixes; if review-driven edits start growing the PR
+     meaningfully beyond task scope, stop and check with the user before
+     pushing. Rerun local validation and local review until clean, stage
+     task-owned fixes, inspect `git diff --cached`, commit once, inspect all
+     outgoing commit contents (`git log -p --cc '@{u}..HEAD'` and
      `git diff <target>...HEAD`, stopping if secrets, debug leftovers, unrelated
-     changes, or incomplete coverage occur), and push once (when authorized). Let CodeRabbit auto-resolve
-     fixed threads on the next push. Update the PR description if fixes
-     materially change the approach, checks, or limitations.
+     changes, or incomplete coverage occur), and push once (when authorized).
+     Let CodeRabbit auto-resolve fixed threads on the next push. Update the PR
+     description if fixes materially change the approach, checks, or
+     limitations.
    - For already-fixed or outdated threads that remain `isResolved == false`
      (for example, when CodeRabbit does not auto-resolve, hits a rate limit on
      the fix push, or a human opened the thread), verify the fix in the current
      code; when authorized for remote thread actions, reply concisely citing
      the fixing commit SHA and resolve the thread (otherwise report the
      still-open thread as a blocker if conversation resolution is required).
-   - For verified false positives, do not change correct code; when authorized
-     for remote thread actions, reply concisely on the thread explaining why it
-     is a false positive and resolve the thread (otherwise leave the thread
-     unedited and report it as a blocker if required conversations must be
-     resolved).
+   - For verified false positives or pure `nit` / out-of-scope bot suggestions
+     (when no repository policy or human reviewer requires the change), do not
+     change correct code; when authorized for remote thread actions, reply
+     concisely on the thread explaining why it does not apply or is deferred
+     and resolve the thread (otherwise leave the thread unedited and report it
+     as a blocker if required conversations must be resolved).
    - Return to step 3 until clean (cap at 10 hosted rounds; stop early and
      escalate on repeating/oscillating findings or human-only blockers such as
      `CHANGES_REQUESTED` needing human re-review).

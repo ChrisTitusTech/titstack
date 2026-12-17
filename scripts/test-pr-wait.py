@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+"""Unit tests for .agents/skills/pr-readiness/scripts/pr-wait.py."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import sys
+import unittest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PR_WAIT_PATH = REPO_ROOT / ".agents" / "skills" / "pr-readiness" / "scripts" / "pr-wait.py"
+
+SPEC = importlib.util.spec_from_file_location("pr_wait", PR_WAIT_PATH)
+assert SPEC is not None and SPEC.loader is not None
+pr_wait = importlib.util.module_from_spec(SPEC)
+sys.modules["pr_wait"] = pr_wait
+SPEC.loader.exec_module(pr_wait)
+
+
+def base_pr(**overrides):
+    data = {
+        "state": "OPEN",
+        "isDraft": False,
+        "mergeable": "MERGEABLE",
+        "mergeStateStatus": "CLEAN",
+        "reviewDecision": "APPROVED",
+        "headRefOid": "806e2411fc3aa10b86a4e55561d75fa96a7ac91c",
+        "baseRefName": "main",
+        "threads": [],
+        "threads_checked": True,
+        "transport": "graphql",
+    }
+    data.update(overrides)
+    return data
+
+
+def success_runs(sha="806e2411fc3aa10b86a4e55561d75fa96a7ac91c"):
+    return [
+        {"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success", "head_sha": sha},
+        {
+            "id": 2,
+            "name": "CodeRabbit",
+            "status": "completed",
+            "conclusion": "success",
+            "head_sha": sha,
+            "output": {"title": "Finished", "summary": "Result: Success - Review completed"},
+        },
+    ]
+
+
+class StepFakeClient:
+    """Steps through snapshots cleanly across poll iterations."""
+
+    def __init__(self, snapshots, graphql_rem=500):
+        self.snapshots = list(snapshots)
+        self.graphql_rem = graphql_rem
+        self.calls = []
+        self._cur = {}
+
+    def graphql_remaining(self):
+        return self.graphql_rem
+
+    def _next(self):
+        item = self.snapshots.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        self._cur = item
+        return item["pr"]
+
+    def fetch_pr_graphql(self, owner, name, number):
+        self.calls.append("graphql")
+        return self._next()
+
+    def fetch_pr_rest(self, repo, number):
+        self.calls.append("rest")
+        return self._next()
+
+    def fetch_check_runs(self, repo, sha):
+        return self._cur.get("check_runs", [])
+
+    def fetch_commit_status(self, repo, sha):
+        return self._cur.get("commit_status", {"state": "pending", "total_count": 0, "statuses": []})
+
+    def fetch_reviews(self, repo, number):
+        return self._cur.get("reviews", [])
+
+    def fetch_issue_comments(self, repo, number):
+        return self._cur.get("comments", [])
+
+
+class RecordingGhClient(pr_wait.GhClient):
+    def __init__(self, responses):
+        super().__init__("gh")
+        self.responses = list(responses)
+        self.recorded_args = []
+
+    def run_json(self, args):
+        self.recorded_args.append(list(args))
+        return self.responses.pop(0)
+
+
+class PrWaitTests(unittest.TestCase):
+    def test_parse_target_number_url_and_security_validation(self):
+        self.assertEqual(pr_wait.parse_target("8", "ChrisTitusTech/titstack"), ("ChrisTitusTech/titstack", 8))
+        self.assertEqual(
+            pr_wait.parse_target("https://github.com/ChrisTitusTech/titstack/pull/8/files", None),
+            ("ChrisTitusTech/titstack", 8),
+        )
+        for bad_pr, bad_repo in [
+            ("not-a-pr", None),
+            ("0", "a/b"),
+            ("https://github.com/a/b/pull/0", None),
+            ("\u00b2", "a/b"),
+            ("8", "bad repo"),
+            ("8", "../other"),
+            ("8", "owner/.."),
+            ("8", "owner/."),
+            ("https://github.com/a/../pull/8", None),
+            ("https://github.com/a/b/pull/8", "c/d"),
+        ]:
+            with self.assertRaises(pr_wait.UsageError):
+                pr_wait.parse_target(bad_pr, bad_repo)
+
+    def test_validate_sha_rejects_invalid_and_newlines(self):
+        self.assertEqual(pr_wait.validate_sha("806E241"), "806e241")
+        for bad in ("short", "zzzzzzz", "806e241\nfoo"):
+            with self.assertRaises(pr_wait.UsageError):
+                pr_wait.validate_sha(bad)
+
+    def test_fetch_pr_graphql_uses_string_flags_and_paginates(self):
+        client = RecordingGhClient(
+            [
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "state": "OPEN",
+                                "isDraft": False,
+                                "mergeable": "MERGEABLE",
+                                "mergeStateStatus": "CLEAN",
+                                "reviewDecision": "APPROVED",
+                                "headRefOid": "806e2411fc3aa10b86a4e55561d75fa96a7ac91c",
+                                "baseRefName": "main",
+                                "reviewThreads": {
+                                    "pageInfo": {"hasNextPage": True, "endCursor": "CUR1"},
+                                    "nodes": [{"id": "T1", "isResolved": True, "comments": {"nodes": [None]}}],
+                                },
+                            }
+                        }
+                    }
+                },
+                {
+                    "data": {
+                        "repository": {
+                            "pullRequest": {
+                                "state": "OPEN",
+                                "isDraft": False,
+                                "mergeable": "MERGEABLE",
+                                "mergeStateStatus": "CLEAN",
+                                "reviewDecision": "APPROVED",
+                                "headRefOid": "806e2411fc3aa10b86a4e55561d75fa96a7ac91c",
+                                "baseRefName": "main",
+                                "reviewThreads": {
+                                    "pageInfo": {"hasNextPage": False, "endCursor": None},
+                                    "nodes": [{"id": "T2", "isResolved": False, "comments": {"nodes": [None]}}],
+                                },
+                            }
+                        }
+                    }
+                },
+            ]
+        )
+        pr = client.fetch_pr_graphql("true", "2048", 8)
+        self.assertEqual(len(pr["threads"]), 2)
+        first_args = client.recorded_args[0]
+        self.assertIn("owner=true", first_args)
+        self.assertEqual(first_args[first_args.index("owner=true") - 1], "-f")
+        self.assertEqual(first_args[first_args.index("name=2048") - 1], "-f")
+        self.assertEqual(first_args[first_args.index("number=8") - 1], "-F")
+        self.assertIn("cursor=CUR1", client.recorded_args[1])
+
+    def test_ready_when_clean_and_approved(self):
+        decision, reason, details = pr_wait.evaluate_snapshot(
+            pr=base_pr(),
+            expected_sha="806e241",
+            check_runs=success_runs(),
+            commit_status={"state": "pending", "total_count": 0, "statuses": []},
+            reviews=[
+                {
+                    "user": {"login": "coderabbitai[bot]"},
+                    "state": "APPROVED",
+                    "commit_id": "806e2411fc3aa10b86a4e55561d75fa96a7ac91c",
+                }
+            ],
+            comments=[],
+            elapsed_seconds=10,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("ready", "clean_and_approved"))
+        self.assertEqual(details["unresolvedThreadCount"], 0)
+
+    def test_no_require_coderabbit_ignores_rate_limit_and_paused_notices(self):
+        comments = [{"user": {"login": "coderabbitai[bot]"}, "body": "Rate limit exceeded."}]
+        runs = [
+            {"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"},
+            {"id": 2, "name": "CodeRabbit", "status": "completed", "conclusion": "skipped"},
+        ]
+        decision, reason, _ = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision=""),
+            expected_sha="806e241",
+            check_runs=runs,
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=comments,
+            elapsed_seconds=20,
+            stall_timeout=300,
+            total_timeout=1800,
+            require_coderabbit=False,
+        )
+        self.assertEqual((decision, reason), ("ready", "clean_and_approved"))
+
+    def test_retriggered_in_progress_coderabbit_stays_pending_despite_prior_review(self):
+        sha = "806e2411fc3aa10b86a4e55561d75fa96a7ac91c"
+        runs = [
+            {"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"},
+            {"id": 2, "name": "CodeRabbit", "status": "completed", "conclusion": "skipped"},
+            {"id": 3, "name": "CodeRabbit", "status": "in_progress", "conclusion": None},
+        ]
+        reviews = [{"user": {"login": "coderabbitai[bot]"}, "state": "DISMISSED", "commit_id": sha}]
+        comments = [{"user": {"login": "coderabbitai[bot]"}, "body": "Rate limit exceeded."}]
+        decision, reason, details = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision=""),
+            expected_sha="806e241",
+            check_runs=runs,
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=reviews,
+            comments=comments,
+            elapsed_seconds=30,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("pending", "waiting"))
+        self.assertIn("CodeRabbit", details["pendingGates"])
+
+    def test_action_needed_on_head_drift(self):
+        decision, reason, _ = pr_wait.evaluate_snapshot(
+            pr=base_pr(headRefOid="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            expected_sha="806e2411fc3aa10b86a4e55561d75fa96a7ac91c",
+            check_runs=success_runs("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=[],
+            elapsed_seconds=5,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("action_needed", "head_changed"))
+
+    def test_action_needed_on_coderabbit_paused(self):
+        runs = [
+            {"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"},
+            {
+                "id": 2,
+                "name": "CodeRabbit",
+                "status": "completed",
+                "conclusion": "skipped",
+                "output": {"title": "Review paused", "summary": "Result: Skipped - Review paused"},
+            },
+        ]
+        decision, reason, _ = pr_wait.evaluate_snapshot(
+            pr=base_pr(),
+            expected_sha="806e241",
+            check_runs=runs,
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=[],
+            elapsed_seconds=20,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("action_needed", "coderabbit_paused_or_skipped"))
+
+    def test_action_needed_on_coderabbit_rate_limit(self):
+        comments = [
+            {
+                "user": {"login": "coderabbitai[bot]"},
+                "body": "Rate limit exceeded. Please wait before requesting another review.",
+            }
+        ]
+        decision, reason, _ = pr_wait.evaluate_snapshot(
+            pr=base_pr(),
+            expected_sha="806e241",
+            check_runs=[{"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"}],
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=comments,
+            elapsed_seconds=15,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("action_needed", "coderabbit_rate_limited"))
+
+    def test_walkthrough_mentioning_rate_limit_does_not_false_positive(self):
+        comments = [
+            {
+                "user": {"login": "coderabbitai[bot]"},
+                "body": (
+                    "\u0130 <!-- walkthrough_start -->\n"
+                    "This PR documents rate limit exceeded handling and review paused recovery.\n"
+                    "<!-- walkthrough_end -->"
+                ),
+            }
+        ]
+        decision, reason, details = pr_wait.evaluate_snapshot(
+            pr=base_pr(),
+            expected_sha="806e241",
+            check_runs=[{"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"}],
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=comments,
+            elapsed_seconds=15,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual(pr_wait.strip_walkthrough_blocks(comments[0]["body"]), "\u0130 ")
+        self.assertEqual((decision, reason), ("pending", "waiting"))
+        self.assertNotIn("codeRabbitNotice", details)
+
+    def test_review_required_takes_precedence_over_blocked_and_pending_review_ignored(self):
+        reviews = [
+            {"user": {"login": "alice"}, "state": "CHANGES_REQUESTED"},
+            {"user": {"login": "alice"}, "state": "PENDING"},
+        ]
+        decision, reason, details = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision="", mergeStateStatus="CLEAN"),
+            expected_sha="806e241",
+            check_runs=success_runs(),
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=reviews,
+            comments=[],
+            elapsed_seconds=10,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("action_needed", "changes_requested"))
+        self.assertEqual(details["activeChangesRequested"], ["alice"])
+
+        decision2, reason2, _ = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision="REVIEW_REQUIRED", mergeStateStatus="BLOCKED"),
+            expected_sha="806e241",
+            check_runs=success_runs(),
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=[],
+            elapsed_seconds=10,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision2, reason2), ("action_needed", "review_required"))
+
+    def test_timeout_applies_to_ci_and_mergeability_even_after_review(self):
+        decision, reason, details = pr_wait.evaluate_snapshot(
+            pr=base_pr(mergeable="UNKNOWN", mergeStateStatus="UNKNOWN"),
+            expected_sha="806e241",
+            check_runs=success_runs(),
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=[],
+            elapsed_seconds=1805,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("action_needed", "timeout"))
+        self.assertIn("mergeability", details["pendingGates"])
+
+    def test_review_stalled_after_stall_timeout(self):
+        decision, reason, _ = pr_wait.evaluate_snapshot(
+            pr=base_pr(),
+            expected_sha="806e241",
+            check_runs=[{"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"}],
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=[],
+            elapsed_seconds=305,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("action_needed", "review_stalled"))
+
+    def test_unresolved_threads_with_null_comment_node(self):
+        decision, reason, details = pr_wait.evaluate_snapshot(
+            pr=base_pr(
+                reviewDecision="CHANGES_REQUESTED",
+                threads=[
+                    {
+                        "id": "PRRT_1",
+                        "isResolved": False,
+                        "isOutdated": False,
+                        "path": "SKILL.md",
+                        "line": 10,
+                        "comments": {"nodes": [None]},
+                    }
+                ],
+            ),
+            expected_sha="806e241",
+            check_runs=success_runs(),
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=[],
+            elapsed_seconds=30,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("action_needed", "unresolved_threads"))
+        self.assertEqual(details["unresolvedThreadCount"], 1)
+        self.assertIsNone(details["unresolvedThreads"][0]["author"])
+
+    def test_graphql_low_quota_falls_back_to_rest_without_claiming_threads_clean(self):
+        client = StepFakeClient(
+            [{"pr": base_pr(threads_checked=False, transport="rest"), "check_runs": success_runs()}],
+            graphql_rem=20,
+        )
+        code, payload = pr_wait.watch_pr(
+            client=client,
+            repo="ChrisTitusTech/titstack",
+            number=8,
+            expected_sha="806e241",
+            interval=10,
+            timeout=60,
+            stall_timeout=30,
+            once=True,
+            require_coderabbit=True,
+        )
+        self.assertEqual(client.calls, ["rest"])
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["reason"], "threads_unchecked_rest_fallback")
+
+    def test_watch_recovers_from_transient_error_and_reaches_ready(self):
+        now = [0.0]
+
+        def fake_monotonic():
+            return now[0]
+
+        def fake_sleep(sec):
+            now[0] += sec
+
+        client = StepFakeClient(
+            [
+                pr_wait.GhError("TLS handshake timeout", transient=True),
+                {
+                    "pr": base_pr(),
+                    "check_runs": [
+                        {"id": 1, "name": "CodeRabbit", "status": "in_progress", "conclusion": None}
+                    ],
+                },
+                {"pr": base_pr(), "check_runs": success_runs()},
+            ],
+            graphql_rem=500,
+        )
+        code, payload = pr_wait.watch_pr(
+            client=client,
+            repo="ChrisTitusTech/titstack",
+            number=8,
+            expected_sha="806e241",
+            interval=10,
+            timeout=120,
+            stall_timeout=60,
+            once=False,
+            require_coderabbit=True,
+            sleep_fn=fake_sleep,
+            monotonic_fn=fake_monotonic,
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(payload["reason"], "clean_and_approved")
+
+
+if __name__ == "__main__":
+    unittest.main()

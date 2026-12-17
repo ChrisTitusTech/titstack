@@ -80,8 +80,10 @@ required_files=(
   "scripts/test-install.ps1"
   "scripts/test-install.sh"
   "scripts/test-photocraft-mcp.py"
+  "scripts/test-pr-wait.py"
   "scripts/validate.ps1"
   "scripts/validate.sh"
+  ".agents/skills/pr-readiness/scripts/pr-wait.py"
 )
 
 for relative in "${required_files[@]}"; do
@@ -201,6 +203,15 @@ if duplicates:
     raise SystemExit(1)
 PY
     fail "root and global AGENTS.md files contain duplicate rules"
+  "${python_cmd[@]}" -B -c 'import ast, pathlib, sys; [ast.parse(pathlib.Path(p).read_text(encoding="utf-8"), filename=p) for p in sys.argv[1:]]' \
+    "$repo_root/.agents/skills/pr-readiness/scripts/pr-wait.py" \
+    "$repo_root/scripts/test-pr-wait.py" ||
+    fail "Python syntax validation failed for pr-wait"
+
+  if ! pr_wait_test_output="$("${python_cmd[@]}" -B "$repo_root/scripts/test-pr-wait.py" 2>&1)"; then
+    printf '%s\n' "$pr_wait_test_output" >&2
+    fail "pr-wait unit tests failed"
+  fi
 fi
 
 if [[ -d "$repo_root/.codex/skills" ]]; then
