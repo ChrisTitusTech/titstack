@@ -2,8 +2,8 @@
 
 ## Scope
 
-This repository is the source of truth for Titus's portable Codex
-configuration, reusable skills, and durable coding-agent instructions. The root
+This repository is the source of truth for Titus's portable Antigravity and
+Codex configuration, reusable skills, and durable coding-agent instructions. The root
 `AGENTS.md` is the project maintenance file and follows the AGENTS.md convention
 for tools that load it automatically.
 
@@ -42,7 +42,8 @@ for tools that load it automatically.
 - Keep credentials, tokens, sessions, history, caches, logs, and runtime
   databases out of this repository.
 - Put reusable workflows in `.agents/skills/<name>/SKILL.md`.
-- Put portable user configuration in `codex-home/`.
+- Put portable Antigravity defaults in `antigravity-home/`.
+- Put portable Codex user configuration and shared global instructions in `codex-home/`.
 - Put project maintenance instructions in this file.
 - Do not assume files in `docs/` are loaded automatically.
 - Use the minimum code or documentation change that solves the stated problem.

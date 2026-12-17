@@ -3,6 +3,8 @@ set -euo pipefail
 
 dry_run=false
 install_plugins=false
+select_antigravity=false
+select_codex=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -12,23 +14,47 @@ while [[ $# -gt 0 ]]; do
     --plugins)
       install_plugins=true
       ;;
+    --antigravity)
+      select_antigravity=true
+      ;;
+    --codex)
+      select_codex=true
+      ;;
     *)
-      printf 'usage: %s [--dry-run] [--plugins]\n' "$0" >&2
+      printf 'usage: %s [--dry-run] [--plugins] [--antigravity] [--codex]\n' "$0" >&2
       exit 2
       ;;
   esac
   shift
 done
 
+if ! "$select_antigravity" && ! "$select_codex"; then
+  install_antigravity=true
+  install_codex=true
+else
+  install_antigravity="$select_antigravity"
+  install_codex="$select_codex"
+fi
+
+if "$install_plugins" && ! "$install_codex"; then
+  printf 'error: --plugins applies to Codex installs only\n' >&2
+  exit 2
+fi
+
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 codex_home="${CODEX_HOME:-$HOME/.codex}"
+gemini_home="${GEMINI_HOME:-$HOME/.gemini}"
 agents_home="${AGENTS_HOME:-$HOME/.agents}"
 timestamp="$(date +%Y%m%d-%H%M%S)"
-backup_root="$codex_home/backups/titstack-$timestamp-$$"
+codex_backup_root="$codex_home/backups/titstack-$timestamp-$$"
+gemini_backup_root="$gemini_home/backups/titstack-$timestamp-$$"
 plugin_manifest="$repo_root/codex-plugins.txt"
-config_source="$repo_root/codex-home/config.toml"
+codex_config_source="$repo_root/codex-home/config.toml"
+agy_settings_source="$repo_root/antigravity-home/settings.json"
+agy_config_source="$repo_root/antigravity-home/config.json"
 github_root="$HOME/github"
-rendered_config=""
+rendered_codex_config=""
+rendered_agy_settings=""
 
 if "$install_plugins"; then
   if [[ ! -f "$plugin_manifest" ]]; then
@@ -52,8 +78,11 @@ run() {
 }
 
 cleanup() {
-  if [[ -n "$rendered_config" && -f "$rendered_config" ]]; then
-    rm -f -- "$rendered_config"
+  if [[ -n "$rendered_codex_config" && -f "$rendered_codex_config" ]]; then
+    rm -f -- "$rendered_codex_config"
+  fi
+  if [[ -n "$rendered_agy_settings" && -f "$rendered_agy_settings" ]]; then
+    rm -f -- "$rendered_agy_settings"
   fi
 }
 trap cleanup EXIT
@@ -102,6 +131,36 @@ resolve_path() {
   printf '%s/%s\n' "$directory" "$(basename "$path")"
 }
 
+backup_path_for() {
+  local target="$1"
+  local relative
+
+  if [[ "$target" == "$codex_home/"* ]]; then
+    relative="${target#"$codex_home"/}"
+    printf '%s/%s\n' "$codex_backup_root" "$relative"
+    return
+  fi
+
+  if [[ "$target" == "$gemini_home/"* ]]; then
+    relative="${target#"$gemini_home"/}"
+    printf '%s/%s\n' "$gemini_backup_root" "$relative"
+    return
+  fi
+
+  if [[ "$target" == "$agents_home/"* ]]; then
+    relative="${target#"$agents_home"/}"
+    if "$install_codex"; then
+      printf '%s/agents/%s\n' "$codex_backup_root" "$relative"
+    else
+      printf '%s/agents/%s\n' "$gemini_backup_root" "$relative"
+    fi
+    return
+  fi
+
+  printf 'error: managed target is outside CODEX_HOME, GEMINI_HOME, and AGENTS_HOME: %s\n' "$target" >&2
+  exit 1
+}
+
 link_managed_path() {
   local source="$1"
   local target="$2"
@@ -139,14 +198,8 @@ link_managed_path() {
   fi
 
   if [[ -e "$target" || -L "$target" ]]; then
-    local relative="${target#"$codex_home"/}"
-    local backup="$backup_root/$relative"
-
-    if [[ "$target" != "$codex_home/"* ]]; then
-      relative="${target#"$agents_home"/}"
-      backup="$backup_root/agents/$relative"
-    fi
-
+    local backup
+    backup="$(backup_path_for "$target")"
     ensure_parent "$backup"
     run mv "$target" "$backup"
     printf 'backed up: %s -> %s\n' "$target" "$backup"
@@ -156,43 +209,47 @@ link_managed_path() {
   printf 'linked: %s -> %s\n' "$target" "$source"
 }
 
-append_trusted_project() {
-  local config_file="$1"
-  local project_path="$2"
-  local escaped_path="$project_path"
-  local table_header
+validate_project_path() {
+  local project_path="$1"
 
   if [[ "$project_path" =~ [[:cntrl:]] ]]; then
     printf 'error: project path contains unsupported control characters: %q\n' \
       "$project_path" >&2
     exit 1
   fi
-
-  escaped_path="${escaped_path//\\/\\\\}"
-  escaped_path="${escaped_path//\"/\\\"}"
-  table_header="[projects.\"$escaped_path\"]"
-
-  if grep -Fqx "$table_header" "$config_file"; then
-    return
-  fi
-
-  printf '\n%s\ntrust_level = "trusted"\n' "$table_header" >>"$config_file"
 }
 
-render_managed_config() {
+escape_quoted_string() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  printf '%s' "$value"
+}
+
+collect_trusted_projects() {
   local git_marker
   local project_path
+  local existing
+  local seen
 
-  rendered_config="$(mktemp "${TMPDIR:-/tmp}/titstack-config.XXXXXX")"
-  cp "$config_source" "$rendered_config"
-  printf '\n# Initialized by titstack. Customize this file; reinstalling preserves it.\n' \
-    >>"$rendered_config"
-  append_trusted_project "$rendered_config" "$github_root"
+  trusted_projects=()
+  validate_project_path "$github_root"
+  trusted_projects+=("$github_root")
 
   if [[ -d "$github_root" ]]; then
     while IFS= read -r -d '' git_marker; do
       project_path="${git_marker%/.git}"
-      append_trusted_project "$rendered_config" "$project_path"
+      validate_project_path "$project_path"
+      seen=false
+      for existing in "${trusted_projects[@]}"; do
+        if [[ "$existing" == "$project_path" ]]; then
+          seen=true
+          break
+        fi
+      done
+      if ! "$seen"; then
+        trusted_projects+=("$project_path")
+      fi
     done < <(
       find "$github_root" \
         \( -name .git -o -name node_modules -o -name .venv -o -name venv \
@@ -202,8 +259,99 @@ render_managed_config() {
   fi
 }
 
-install_managed_config() {
+append_trusted_project() {
+  local config_file="$1"
+  local project_path="$2"
+  local escaped_path
+  local table_header
+
+  validate_project_path "$project_path"
+  escaped_path="$(escape_quoted_string "$project_path")"
+  table_header="[projects.\"$escaped_path\"]"
+
+  if grep -Fqx "$table_header" "$config_file"; then
+    return
+  fi
+
+  printf '\n%s\ntrust_level = "trusted"\n' "$table_header" >>"$config_file"
+}
+
+render_codex_config() {
+  local project_path
+
+  rendered_codex_config="$(mktemp "${TMPDIR:-/tmp}/titstack-config.XXXXXX")"
+  cp "$codex_config_source" "$rendered_codex_config"
+  printf '\n# Initialized by titstack. Customize this file; reinstalling preserves it.\n' \
+    >>"$rendered_codex_config"
+  for project_path in "${trusted_projects[@]}"; do
+    append_trusted_project "$rendered_codex_config" "$project_path"
+  done
+}
+
+render_antigravity_settings() {
+  local lines=()
+  local line
+  local last_index
+  local i
+  local escaped_path
+  local total_projects
+
+  if [[ ! -f "$agy_settings_source" ]]; then
+    printf 'error: managed source does not exist: %s\n' "$agy_settings_source" >&2
+    exit 1
+  fi
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    lines+=("$line")
+  done <"$agy_settings_source"
+
+  last_index=$((${#lines[@]} - 1))
+  while ((last_index >= 0)) && [[ -z "${lines[$last_index]}" ]]; do
+    last_index=$((last_index - 1))
+  done
+
+  if ((last_index < 1)) || [[ "${lines[$last_index]}" != "}" ]]; then
+    printf 'error: invalid Antigravity settings template: %s\n' "$agy_settings_source" >&2
+    exit 1
+  fi
+
+  rendered_agy_settings="$(mktemp "${TMPDIR:-/tmp}/titstack-agy-settings.XXXXXX")"
+  {
+    for ((i = 0; i < last_index - 1; i++)); do
+      printf '%s\n' "${lines[$i]}"
+    done
+    printf '%s,\n' "${lines[$((last_index - 1))]}"
+    printf '  "trustedWorkspaces": [\n'
+    total_projects=${#trusted_projects[@]}
+    for ((i = 0; i < total_projects; i++)); do
+      escaped_path="$(escape_quoted_string "${trusted_projects[$i]}")"
+      if ((i + 1 < total_projects)); then
+        printf '    "%s",\n' "$escaped_path"
+      else
+        printf '    "%s"\n' "$escaped_path"
+      fi
+    done
+    printf '  ]\n'
+    printf '}\n'
+  } >"$rendered_agy_settings"
+}
+
+validate_existing_file_target() {
   local target="$1"
+  local label="$2"
+
+  if [[ -e "$target" || -L "$target" ]]; then
+    if [[ ! -f "$target" ]]; then
+      printf 'error: %s must be a regular file or a link to one\n' "$label" >&2
+      exit 1
+    fi
+  fi
+}
+
+install_managed_file() {
+  local source="$1"
+  local target="$2"
+  local mode="${3:-}"
 
   if [[ -f "$target" ]]; then
     printf 'preserved existing config: %s\n' "$target"
@@ -211,7 +359,10 @@ install_managed_config() {
   fi
 
   ensure_parent "$target"
-  run cp "$rendered_config" "$target"
+  run cp "$source" "$target"
+  if [[ -n "$mode" ]]; then
+    run chmod "$mode" "$target"
+  fi
   printf 'installed: %s\n' "$target"
 }
 
@@ -224,23 +375,65 @@ install_recommended_plugins() {
   done <"$plugin_manifest"
 }
 
-# Validate or render before changing any managed targets.
-if [[ -e "$codex_home/config.toml" || -L "$codex_home/config.toml" ]]; then
-  if [[ ! -f "$codex_home/config.toml" ]]; then
-    printf 'error: config.toml must be a regular file or a link to one\n' >&2
+# Validate or render all managed config targets before changing any files.
+codex_config_target="$codex_home/config.toml"
+agy_settings_target="$gemini_home/antigravity-cli/settings.json"
+agy_config_target="$gemini_home/config/config.json"
+need_codex_render=false
+need_agy_render=false
+
+if "$install_codex"; then
+  validate_existing_file_target "$codex_config_target" "config.toml"
+  if [[ ! -e "$codex_config_target" && ! -L "$codex_config_target" ]]; then
+    need_codex_render=true
+  fi
+fi
+
+if "$install_antigravity"; then
+  validate_existing_file_target "$agy_settings_target" "settings.json"
+  validate_existing_file_target "$agy_config_target" "config.json"
+  if [[ ! -e "$agy_settings_target" && ! -L "$agy_settings_target" ]]; then
+    need_agy_render=true
+  fi
+  if [[ ! -f "$agy_config_source" ]]; then
+    printf 'error: managed source does not exist: %s\n' "$agy_config_source" >&2
     exit 1
   fi
-else
-  render_managed_config
 fi
-link_managed_path "$repo_root/codex-home/AGENTS.md" "$codex_home/AGENTS.md"
-install_managed_config "$codex_home/config.toml"
-link_managed_path "$repo_root/codex-home/rules" "$codex_home/rules"
 
-for profile in "$repo_root"/codex-home/*.config.toml; do
-  [[ -f "$profile" ]] || continue
-  link_managed_path "$profile" "$codex_home/$(basename "$profile")"
-done
+if "$need_codex_render" || "$need_agy_render"; then
+  collect_trusted_projects
+fi
+
+if "$need_codex_render"; then
+  render_codex_config
+fi
+
+if "$need_agy_render"; then
+  render_antigravity_settings
+fi
+
+if "$install_codex"; then
+  link_managed_path "$repo_root/codex-home/AGENTS.md" "$codex_home/AGENTS.md"
+  install_managed_file "$rendered_codex_config" "$codex_config_target"
+  link_managed_path "$repo_root/codex-home/rules" "$codex_home/rules"
+
+  for profile in "$repo_root"/codex-home/*.config.toml; do
+    [[ -f "$profile" ]] || continue
+    link_managed_path "$profile" "$codex_home/$(basename "$profile")"
+  done
+fi
+
+if "$install_antigravity"; then
+  link_managed_path "$repo_root/codex-home/AGENTS.md" "$gemini_home/AGENTS.md"
+  install_managed_file "$rendered_agy_settings" "$agy_settings_target" "600"
+  install_managed_file "$agy_config_source" "$agy_config_target" "600"
+
+  for skill_dir in "$repo_root"/.agents/skills/*; do
+    [[ -d "$skill_dir" ]] || continue
+    link_managed_path "$skill_dir" "$gemini_home/config/skills/$(basename "$skill_dir")"
+  done
+fi
 
 for skill_dir in "$repo_root"/.agents/skills/*; do
   [[ -d "$skill_dir" ]] || continue
@@ -253,6 +446,10 @@ fi
 
 if "$dry_run"; then
   printf 'dry run complete\n'
+elif "$install_antigravity" && "$install_codex"; then
+  printf 'installation complete. Restart Antigravity and Codex to reload configuration.\n'
+elif "$install_antigravity"; then
+  printf 'installation complete. Restart Antigravity to reload configuration.\n'
 else
   printf 'installation complete. Restart Codex to reload configuration.\n'
 fi

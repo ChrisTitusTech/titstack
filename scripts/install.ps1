@@ -3,11 +3,22 @@ param(
     [Alias('dry-run')]
     [switch] $DryRun,
 
-    [switch] $Plugins
+    [switch] $Plugins,
+
+    [switch] $Antigravity,
+
+    [switch] $Codex
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+$installAntigravity = [bool]($Antigravity -or (-not $Antigravity -and -not $Codex))
+$installCodex = [bool]($Codex -or (-not $Antigravity -and -not $Codex))
+
+if ($Plugins -and -not $installCodex) {
+    throw '-Plugins applies to Codex installs only.'
+}
 
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $userHome = if ($env:USERPROFILE) {
@@ -20,14 +31,19 @@ else {
     [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile)
 }
 $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $userHome '.codex' }
+$geminiHome = if ($env:GEMINI_HOME) { $env:GEMINI_HOME } else { Join-Path $userHome '.gemini' }
 $agentsHome = if ($env:AGENTS_HOME) { $env:AGENTS_HOME } else { Join-Path $userHome '.agents' }
 $codexHome = [System.IO.Path]::GetFullPath($codexHome)
+$geminiHome = [System.IO.Path]::GetFullPath($geminiHome)
 $agentsHome = [System.IO.Path]::GetFullPath($agentsHome)
 $userHome = [System.IO.Path]::GetFullPath($userHome)
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$backupRoot = Join-Path $codexHome "backups/titstack-$timestamp-$PID"
+$codexBackupRoot = Join-Path $codexHome "backups/titstack-$timestamp-$PID"
+$geminiBackupRoot = Join-Path $geminiHome "backups/titstack-$timestamp-$PID"
 $pluginManifest = Join-Path $repoRoot 'codex-plugins.txt'
-$configSource = Join-Path $repoRoot 'codex-home/config.toml'
+$codexConfigSource = Join-Path $repoRoot 'codex-home/config.toml'
+$agySettingsSource = Join-Path $repoRoot 'antigravity-home/settings.json'
+$agyConfigSource = Join-Path $repoRoot 'antigravity-home/config.json'
 $githubRoot = Join-Path $userHome 'github'
 
 if ($Plugins) {
@@ -113,17 +129,25 @@ function Get-BackupPath {
 
     if ($normalizedTarget.StartsWith($codexPrefix, [StringComparison]::OrdinalIgnoreCase)) {
         $relative = $normalizedTarget.Substring($codexPrefix.Length)
-        return Join-Path $backupRoot $relative
+        return Join-Path $codexBackupRoot $relative
+    }
+
+    $normalizedGeminiHome = Get-NormalizedPath $geminiHome
+    $geminiPrefix = $normalizedGeminiHome + [System.IO.Path]::DirectorySeparatorChar
+    if ($normalizedTarget.StartsWith($geminiPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        $relative = $normalizedTarget.Substring($geminiPrefix.Length)
+        return Join-Path $geminiBackupRoot $relative
     }
 
     $normalizedAgentsHome = Get-NormalizedPath $agentsHome
     $agentsPrefix = $normalizedAgentsHome + [System.IO.Path]::DirectorySeparatorChar
     if ($normalizedTarget.StartsWith($agentsPrefix, [StringComparison]::OrdinalIgnoreCase)) {
         $relative = $normalizedTarget.Substring($agentsPrefix.Length)
-        return Join-Path (Join-Path $backupRoot 'agents') $relative
+        $agentsBackupBase = if ($installCodex) { $codexBackupRoot } else { $geminiBackupRoot }
+        return Join-Path (Join-Path $agentsBackupBase 'agents') $relative
     }
 
-    throw "Managed target is outside CODEX_HOME and AGENTS_HOME: $Target"
+    throw "Managed target is outside CODEX_HOME, GEMINI_HOME, and AGENTS_HOME: $Target"
 }
 
 function Link-ManagedPath {
@@ -174,7 +198,7 @@ function Link-ManagedPath {
     Write-Output "linked: $Target -> $Source"
 }
 
-function ConvertTo-TomlBasicString {
+function Assert-ValidProjectPath {
     param(
         [Parameter(Mandatory)]
         [string] $Value
@@ -183,7 +207,15 @@ function ConvertTo-TomlBasicString {
     if ($Value -match '[\x00-\x1F\x7F]') {
         throw "Project path contains unsupported control characters: $Value"
     }
+}
 
+function ConvertTo-TomlBasicString {
+    param(
+        [Parameter(Mandatory)]
+        [string] $Value
+    )
+
+    Assert-ValidProjectPath -Value $Value
     return $Value.Replace('\', '\\').Replace('"', '\"')
 }
 
@@ -196,7 +228,9 @@ function Get-TrustedGitProjects {
     $projects = [System.Collections.Generic.HashSet[string]]::new(
         [System.StringComparer]::OrdinalIgnoreCase
     )
-    [void] $projects.Add([System.IO.Path]::GetFullPath($Root))
+    $fullRoot = [System.IO.Path]::GetFullPath($Root)
+    Assert-ValidProjectPath -Value $fullRoot
+    [void] $projects.Add($fullRoot)
 
     if (-not (Test-Path -LiteralPath $Root -PathType Container)) {
         return @($projects)
@@ -204,11 +238,12 @@ function Get-TrustedGitProjects {
 
     $excludedDirectories = @('.git', 'node_modules', '.venv', 'venv', 'target', 'build', 'dist')
     $pending = [System.Collections.Generic.Stack[string]]::new()
-    $pending.Push([System.IO.Path]::GetFullPath($Root))
+    $pending.Push($fullRoot)
 
     while ($pending.Count -gt 0) {
         $directory = $pending.Pop()
         if (Test-Path -LiteralPath (Join-Path $directory '.git')) {
+            Assert-ValidProjectPath -Value $directory
             [void] $projects.Add($directory)
         }
 
@@ -243,11 +278,16 @@ function Test-ConfigFile {
     return $false
 }
 
-function Get-ManagedConfigContent {
-    $content = [System.IO.File]::ReadAllText($configSource)
+function Get-CodexConfigContent {
+    param(
+        [Parameter(Mandatory)]
+        [string[]] $Projects
+    )
+
+    $content = [System.IO.File]::ReadAllText($codexConfigSource)
     $content += "`n# Initialized by titstack. Customize this file; reinstalling preserves it.`n"
 
-    foreach ($project in (Get-TrustedGitProjects -Root $githubRoot)) {
+    foreach ($project in $Projects) {
         $escapedProject = ConvertTo-TomlBasicString -Value $project
         $tableHeader = "[projects.`"$escapedProject`"]"
         $tablePattern = "(?m)^$([regex]::Escape($tableHeader))`r?$"
@@ -260,6 +300,21 @@ function Get-ManagedConfigContent {
     return $content
 }
 
+function Get-AntigravitySettingsContent {
+    param(
+        [Parameter(Mandatory)]
+        [string[]] $Projects
+    )
+
+    if (-not (Test-Path -LiteralPath $agySettingsSource -PathType Leaf)) {
+        throw "Managed source does not exist: $agySettingsSource"
+    }
+
+    $settings = [System.IO.File]::ReadAllText($agySettingsSource) | ConvertFrom-Json
+    $settings | Add-Member -NotePropertyName 'trustedWorkspaces' -NotePropertyValue @($Projects) -Force
+    return (($settings | ConvertTo-Json -Depth 10) + "`n")
+}
+
 function Install-ManagedConfig {
     param(
         [Parameter(Mandatory)]
@@ -267,7 +322,10 @@ function Install-ManagedConfig {
         [string] $Content,
 
         [Parameter(Mandatory)]
-        [string] $Target
+        [string] $Target,
+
+        [Parameter(Mandatory)]
+        [string] $Description
     )
 
     if (Test-Path -LiteralPath $Target -PathType Leaf) {
@@ -277,7 +335,7 @@ function Install-ManagedConfig {
 
     Ensure-Directory (Split-Path -Parent $Target)
     if ($DryRun) {
-        Write-DryRunCommand "Write generated Codex configuration to '$Target'"
+        Write-DryRunCommand "Write generated $Description to '$Target'"
     }
     else {
         $utf8WithoutBom = [System.Text.UTF8Encoding]::new($false)
@@ -305,27 +363,88 @@ function Install-RecommendedPlugins {
         }
 }
 
-# Validate or render before changing any managed targets.
-$configTarget = Join-Path $codexHome 'config.toml'
-$configItem = Get-Item -LiteralPath $configTarget -Force -ErrorAction SilentlyContinue
-$configContent = ''
-if ($configItem) {
-    if (-not (Test-ConfigFile -Path $configTarget)) {
-        throw 'config.toml must be a regular file or a link to one'
+# Validate or render all managed config targets before changing any files.
+$codexConfigTarget = Join-Path $codexHome 'config.toml'
+$agySettingsTarget = Join-Path (Join-Path $geminiHome 'antigravity-cli') 'settings.json'
+$agyConfigTarget = Join-Path (Join-Path $geminiHome 'config') 'config.json'
+$needCodexRender = $false
+$needAgySettingsRender = $false
+$codexConfigContent = ''
+$agySettingsContent = ''
+$agyConfigContent = ''
+
+if ($installCodex) {
+    $codexConfigItem = Get-Item -LiteralPath $codexConfigTarget -Force -ErrorAction SilentlyContinue
+    if ($codexConfigItem) {
+        if (-not (Test-ConfigFile -Path $codexConfigTarget)) {
+            throw 'config.toml must be a regular file or a link to one'
+        }
+    }
+    else {
+        $needCodexRender = $true
     }
 }
-else {
-    $configContent = Get-ManagedConfigContent
+
+if ($installAntigravity) {
+    $agySettingsItem = Get-Item -LiteralPath $agySettingsTarget -Force -ErrorAction SilentlyContinue
+    if ($agySettingsItem) {
+        if (-not (Test-ConfigFile -Path $agySettingsTarget)) {
+            throw 'settings.json must be a regular file or a link to one'
+        }
+    }
+    else {
+        $needAgySettingsRender = $true
+    }
+
+    $agyConfigItem = Get-Item -LiteralPath $agyConfigTarget -Force -ErrorAction SilentlyContinue
+    if ($agyConfigItem) {
+        if (-not (Test-ConfigFile -Path $agyConfigTarget)) {
+            throw 'config.json must be a regular file or a link to one'
+        }
+    }
+    else {
+        if (-not (Test-Path -LiteralPath $agyConfigSource -PathType Leaf)) {
+            throw "Managed source does not exist: $agyConfigSource"
+        }
+        $agyConfigContent = [System.IO.File]::ReadAllText($agyConfigSource)
+    }
 }
 
-Link-ManagedPath (Join-Path $repoRoot 'codex-home/AGENTS.md') (Join-Path $codexHome 'AGENTS.md')
-Install-ManagedConfig -Content $configContent -Target $configTarget
-Link-ManagedPath (Join-Path $repoRoot 'codex-home/rules') (Join-Path $codexHome 'rules')
+$trustedProjects = @()
+if ($needCodexRender -or $needAgySettingsRender) {
+    $trustedProjects = @(Get-TrustedGitProjects -Root $githubRoot)
+}
 
-Get-ChildItem -LiteralPath (Join-Path $repoRoot 'codex-home') -Filter '*.config.toml' -File |
-    ForEach-Object {
-        Link-ManagedPath $_.FullName (Join-Path $codexHome $_.Name)
-    }
+if ($needCodexRender) {
+    $codexConfigContent = Get-CodexConfigContent -Projects $trustedProjects
+}
+
+if ($needAgySettingsRender) {
+    $agySettingsContent = Get-AntigravitySettingsContent -Projects $trustedProjects
+}
+
+if ($installCodex) {
+    Link-ManagedPath (Join-Path $repoRoot 'codex-home/AGENTS.md') (Join-Path $codexHome 'AGENTS.md')
+    Install-ManagedConfig -Content $codexConfigContent -Target $codexConfigTarget -Description 'Codex configuration'
+    Link-ManagedPath (Join-Path $repoRoot 'codex-home/rules') (Join-Path $codexHome 'rules')
+
+    Get-ChildItem -LiteralPath (Join-Path $repoRoot 'codex-home') -Filter '*.config.toml' -File |
+        ForEach-Object {
+            Link-ManagedPath $_.FullName (Join-Path $codexHome $_.Name)
+        }
+}
+
+if ($installAntigravity) {
+    Link-ManagedPath (Join-Path $repoRoot 'codex-home/AGENTS.md') (Join-Path $geminiHome 'AGENTS.md')
+    Install-ManagedConfig -Content $agySettingsContent -Target $agySettingsTarget -Description 'Antigravity CLI settings'
+    Install-ManagedConfig -Content $agyConfigContent -Target $agyConfigTarget -Description 'Antigravity App configuration'
+
+    $geminiSkillsDir = Join-Path (Join-Path $geminiHome 'config') 'skills'
+    Get-ChildItem -LiteralPath (Join-Path $repoRoot '.agents/skills') -Directory |
+        ForEach-Object {
+            Link-ManagedPath $_.FullName (Join-Path $geminiSkillsDir $_.Name)
+        }
+}
 
 Get-ChildItem -LiteralPath (Join-Path $repoRoot '.agents/skills') -Directory |
     ForEach-Object {
@@ -338,6 +457,12 @@ if ($Plugins) {
 
 if ($DryRun) {
     Write-Output 'dry run complete'
+}
+elseif ($installAntigravity -and $installCodex) {
+    Write-Output 'installation complete. Restart Antigravity and Codex to reload configuration.'
+}
+elseif ($installAntigravity) {
+    Write-Output 'installation complete. Restart Antigravity to reload configuration.'
 }
 else {
     Write-Output 'installation complete. Restart Codex to reload configuration.'

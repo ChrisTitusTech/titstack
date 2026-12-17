@@ -1,4 +1,4 @@
-# Global Codex instructions
+# Global agent instructions
 
 ## Command execution
 

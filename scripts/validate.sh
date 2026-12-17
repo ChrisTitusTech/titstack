@@ -61,6 +61,8 @@ required_files=(
   "ROADMAP.md"
   "SPEC.md"
   "TASKS.md"
+  "antigravity-home/config.json"
+  "antigravity-home/settings.json"
   "codex-plugins.txt"
   "codex-home/AGENTS.md"
   "codex-home/config.toml"
@@ -167,6 +169,65 @@ PY
     "${python_cmd[@]}" -c 'import pathlib, sys; tomllib = __import__("tomllib" if sys.version_info >= (3, 11) else "tomli"); config = tomllib.loads(pathlib.Path(sys.argv[1]).read_text()); raise SystemExit("projects" in config)' \
       "$profile_file" || fail "${profile_file#"$repo_root"/} must not contain machine-specific project trust"
   done
+
+  "${python_cmd[@]}" - "$repo_root/antigravity-home/settings.json" "$repo_root/antigravity-home/config.json" <<'PY' ||
+import json
+import pathlib
+import re
+import sys
+
+settings = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+app_config = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+
+errors = []
+
+if settings.get("model") != "Gemini 4 Neon (Medium)":
+    errors.append("antigravity-home/settings.json model must be 'Gemini 4 Neon (Medium)'")
+if settings.get("toolPermission") != "always-proceed":
+    errors.append("antigravity-home/settings.json toolPermission must be 'always-proceed'")
+if settings.get("allowNonWorkspaceAccess") is not True:
+    errors.append("antigravity-home/settings.json allowNonWorkspaceAccess must be true")
+if settings.get("enableTerminalSandbox") is not False:
+    errors.append("antigravity-home/settings.json enableTerminalSandbox must be false")
+
+for forbidden_key in ("trustedWorkspaces", "gcp", "effort", "$schema"):
+    if forbidden_key in settings:
+        errors.append(f"antigravity-home/settings.json must not contain {forbidden_key}")
+
+rule_re = re.compile(r"^(command|read_file|write_file|read_url|execute_url|mcp|unsandboxed)\(.*\)$")
+perms = settings.get("permissions", {})
+if not isinstance(perms, dict):
+    errors.append("antigravity-home/settings.json permissions must be an object")
+else:
+    for bucket in ("allow", "ask", "deny"):
+        for rule in perms.get(bucket, []):
+            if not isinstance(rule, str) or not rule_re.match(rule):
+                errors.append(f"invalid permission rule in {bucket}: {rule!r}")
+
+user_settings = app_config.get("userSettings")
+if not isinstance(user_settings, dict):
+    errors.append("antigravity-home/config.json must define userSettings")
+else:
+    if user_settings.get("permissionPreset") != "AGENT_PERMISSION_PRESET_TURBO":
+        errors.append("antigravity-home/config.json permissionPreset must be AGENT_PERMISSION_PRESET_TURBO")
+    if user_settings.get("nonWorkspaceFileAccessPolicy") != "AGENT_SETTING_POLICY_ALLOW":
+        errors.append("antigravity-home/config.json nonWorkspaceFileAccessPolicy must be AGENT_SETTING_POLICY_ALLOW")
+    if user_settings.get("enableTerminalSandbox") is not False:
+        errors.append("antigravity-home/config.json enableTerminalSandbox must be false")
+    for forbidden_key in ("remoteControlHostname", "permissionGrantsV2Migrated", "sandboxEnabledAtV2Migration"):
+        if forbidden_key in user_settings:
+            errors.append(f"antigravity-home/config.json userSettings must not contain {forbidden_key}")
+
+for forbidden_section in ("plugins", "sidecars"):
+    if forbidden_section in app_config:
+        errors.append(f"antigravity-home/config.json must not contain runtime state: {forbidden_section}")
+
+if errors:
+    for err in errors:
+        print(err, file=sys.stderr)
+    raise SystemExit(1)
+PY
+    fail "antigravity-home configuration validation failed"
 
   "${python_cmd[@]}" - "$repo_root/AGENTS.md" "$repo_root/codex-home/AGENTS.md" <<'PY' ||
 import pathlib

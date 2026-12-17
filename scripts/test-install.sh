@@ -4,6 +4,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 task_test_root="$(mktemp -d "${TMPDIR:-/tmp}/titstack-install-test.XXXXXX")"
 test_codex_home="$task_test_root/codex home"
+test_gemini_home="$task_test_root/gemini home"
 test_agents_home="$task_test_root/agents home"
 test_user_home="$task_test_root/user home"
 test_github_repo="$test_user_home/github/nested/project"
@@ -46,9 +47,30 @@ assert_link() {
     fail "unexpected link target: $target"
 }
 
-mkdir -p "$test_codex_home"
+mkdir -p "$test_codex_home" "$test_gemini_home/antigravity-cli" "$test_gemini_home/config"
 mkdir -p "$test_github_repo/.git"
 printf 'original global instructions\n' >"$test_codex_home/AGENTS.md"
+printf 'original gemini instructions\n' >"$test_gemini_home/AGENTS.md"
+cat >"$test_gemini_home/antigravity-cli/settings.json" <<'EOF'
+{
+  "model": "Gemini 4 Hydrogen (Low)",
+  "toolPermission": "request-review"
+}
+EOF
+cat >"$test_gemini_home/config/config.json" <<'EOF'
+{
+  "plugins": {
+    "personal": {
+      "enabled": true
+    }
+  },
+  "userSettings": {
+    "permissionPreset": "AGENT_PERMISSION_PRESET_AUTO"
+  }
+}
+EOF
+cp "$test_gemini_home/antigravity-cli/settings.json" "$task_test_root/original-agy-settings.json"
+cp "$test_gemini_home/config/config.json" "$task_test_root/original-agy-config.json"
 cat >"$test_codex_home/config.toml" <<'EOF'
 # Personal settings and formatting must survive upgrades.
 model = "personal-model"
@@ -96,14 +118,19 @@ fast_mode = true
 EOF
 cp "$test_codex_home/config.toml" "$task_test_root/original-config.toml"
 
-HOME="$test_user_home" CODEX_HOME="$test_codex_home" AGENTS_HOME="$test_agents_home" \
+HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$test_gemini_home" AGENTS_HOME="$test_agents_home" \
   "$repo_root/scripts/install.sh" >/dev/null
 
 assert_link "$test_codex_home/AGENTS.md" "$repo_root/codex-home/AGENTS.md"
+assert_link "$test_gemini_home/AGENTS.md" "$repo_root/codex-home/AGENTS.md"
 [[ -f "$test_codex_home/config.toml" && ! -L "$test_codex_home/config.toml" ]] ||
   fail "expected generated config file: $test_codex_home/config.toml"
 cmp "$task_test_root/original-config.toml" "$test_codex_home/config.toml" ||
   fail "installation changed existing config"
+cmp "$task_test_root/original-agy-settings.json" "$test_gemini_home/antigravity-cli/settings.json" ||
+  fail "installation changed existing Antigravity settings.json"
+cmp "$task_test_root/original-agy-config.json" "$test_gemini_home/config/config.json" ||
+  fail "installation changed existing Antigravity config.json"
 assert_link "$test_codex_home/rules" "$repo_root/codex-home/rules"
 assert_link "$test_codex_home/ollama.config.toml" "$repo_root/codex-home/ollama.config.toml"
 assert_link "$test_codex_home/llamacpp.config.toml" "$repo_root/codex-home/llamacpp.config.toml"
@@ -112,7 +139,16 @@ assert_link "$test_codex_home/photocraft.config.toml" "$repo_root/codex-home/pho
 for skill_dir in "$repo_root"/.agents/skills/*; do
   [[ -d "$skill_dir" ]] || continue
   assert_link "$test_agents_home/skills/$(basename "$skill_dir")" "$skill_dir"
+  assert_link "$test_gemini_home/config/skills/$(basename "$skill_dir")" "$skill_dir"
 done
+
+shopt -s nullglob
+gemini_instruction_backups=("$test_gemini_home"/backups/titstack-*/AGENTS.md)
+shopt -u nullglob
+[[ ${#gemini_instruction_backups[@]} -eq 1 ]] ||
+  fail "expected one Gemini AGENTS.md backup, found ${#gemini_instruction_backups[@]}"
+[[ "$(sed -n '1p' "${gemini_instruction_backups[0]}")" == "original gemini instructions" ]] ||
+  fail "Gemini AGENTS.md backup content changed"
 
 shopt -s nullglob
 instruction_backups=("$test_codex_home"/backups/titstack-*/AGENTS.md)
@@ -134,7 +170,7 @@ rm -- "$test_codex_home/AGENTS.md"
 ln -s "../link fixtures/managed instructions" "$test_codex_home/AGENTS.md"
 raw_instruction_target="$(readlink "$test_codex_home/AGENTS.md")"
 
-HOME="$test_user_home" CODEX_HOME="$test_codex_home" AGENTS_HOME="$test_agents_home" \
+HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$test_gemini_home" AGENTS_HOME="$test_agents_home" \
   "$repo_root/scripts/install.sh" >/dev/null
 [[ "$(readlink "$test_codex_home/AGENTS.md")" == "$raw_instruction_target" ]] ||
   fail "idempotent install replaced an equivalent relative link"
@@ -145,28 +181,40 @@ shopt -u nullglob
 [[ ${#instruction_backups[@]} -eq 1 ]] ||
   fail "idempotent install created another AGENTS.md backup"
 shopt -s nullglob
+gemini_instruction_backups=("$test_gemini_home"/backups/titstack-*/AGENTS.md)
+shopt -u nullglob
+[[ ${#gemini_instruction_backups[@]} -eq 1 ]] ||
+  fail "idempotent install created another Gemini AGENTS.md backup"
+shopt -s nullglob
 config_backups=("$test_codex_home"/backups/titstack-*/config.toml)
 shopt -u nullglob
 [[ ${#config_backups[@]} -eq 0 ]] ||
   fail "idempotent install created another config.toml backup"
 cmp "$task_test_root/original-config.toml" "$test_codex_home/config.toml" ||
   fail "repeat installation changed existing config"
+cmp "$task_test_root/original-agy-settings.json" "$test_gemini_home/antigravity-cli/settings.json" ||
+  fail "repeat installation changed existing Antigravity settings.json"
+cmp "$task_test_root/original-agy-config.json" "$test_gemini_home/config/config.json" ||
+  fail "repeat installation changed existing Antigravity config.json"
 
 # Existing configs survive dry runs and symbolic links are not replaced.
-HOME="$test_user_home" CODEX_HOME="$test_codex_home" AGENTS_HOME="$test_agents_home" \
+HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$test_gemini_home" AGENTS_HOME="$test_agents_home" \
   "$repo_root/scripts/install.sh" --dry-run >/dev/null
 cmp "$task_test_root/original-config.toml" "$test_codex_home/config.toml" ||
   fail "dry-run changed existing config"
 rm -- "$test_codex_home/config.toml"
 ln -s "$task_test_root/original-config.toml" "$test_codex_home/config.toml"
-HOME="$test_user_home" CODEX_HOME="$test_codex_home" AGENTS_HOME="$test_agents_home" \
+rm -- "$test_gemini_home/antigravity-cli/settings.json"
+ln -s "$task_test_root/original-agy-settings.json" "$test_gemini_home/antigravity-cli/settings.json"
+HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$test_gemini_home" AGENTS_HOME="$test_agents_home" \
   "$repo_root/scripts/install.sh" >/dev/null
 assert_link "$test_codex_home/config.toml" "$task_test_root/original-config.toml"
+assert_link "$test_gemini_home/antigravity-cli/settings.json" "$task_test_root/original-agy-settings.json"
 
 rm -- "$test_codex_home/rules"
 ln -s "$repo_root/codex-home/rules/." "$test_codex_home/rules"
 raw_rules_target="$(readlink "$test_codex_home/rules")"
-HOME="$test_user_home" CODEX_HOME="$test_codex_home" AGENTS_HOME="$test_agents_home" \
+HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$test_gemini_home" AGENTS_HOME="$test_agents_home" \
   "$repo_root/scripts/install.sh" >/dev/null
 [[ "$(readlink "$test_codex_home/rules")" == "$raw_rules_target" ]] ||
   fail "idempotent install replaced an equivalent normalized link"
@@ -179,7 +227,7 @@ rm -- "$test_codex_home/ollama.config.toml"
 ln -s "../cycle fixtures/cycle-a" "$test_codex_home/ollama.config.toml"
 cycle_error_log="$task_test_root/cycle-error.log"
 
-HOME="$test_user_home" CODEX_HOME="$test_codex_home" AGENTS_HOME="$test_agents_home" \
+HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$test_gemini_home" AGENTS_HOME="$test_agents_home" \
   "$repo_root/scripts/install.sh" >/dev/null 2>"$cycle_error_log"
 grep -q '^error: too many symbolic-link hops:' "$cycle_error_log" ||
   fail "cyclic link did not report a bounded-resolution error"
@@ -195,9 +243,10 @@ EOF
 chmod +x "$fake_bin/codex"
 
 plugin_codex_home="$task_test_root/plugin codex"
+plugin_gemini_home="$task_test_root/plugin gemini"
 plugin_agents_home="$task_test_root/plugin agents"
 HOME="$test_user_home" PATH="$fake_bin:$PATH" CODEX_PLUGIN_TEST_LOG="$plugin_log" \
-  CODEX_HOME="$plugin_codex_home" AGENTS_HOME="$plugin_agents_home" \
+  CODEX_HOME="$plugin_codex_home" GEMINI_HOME="$plugin_gemini_home" AGENTS_HOME="$plugin_agents_home" \
   "$repo_root/scripts/install.sh" --plugins >/dev/null
 
 # A new installation still receives valid defaults and discovered trust entries.
@@ -208,26 +257,85 @@ grep -Fqx "[projects.\"$test_github_repo\"]" "$plugin_codex_home/config.toml" ||
 if [[ -n "$python_cmd" ]]; then
   "$python_cmd" -c 'import pathlib, sys; tomllib = __import__("tomllib" if sys.version_info >= (3, 11) else "tomli"); config = tomllib.loads(pathlib.Path(sys.argv[1]).read_text()); assert config["features"]["fast_mode"] is False' \
     "$plugin_codex_home/config.toml"
+  "$python_cmd" - "$plugin_gemini_home/antigravity-cli/settings.json" "$plugin_gemini_home/config/config.json" "$test_user_home/github" "$test_github_repo" <<'PY'
+import json
+import pathlib
+import sys
+
+settings = json.loads(pathlib.Path(sys.argv[1]).read_text(encoding="utf-8"))
+app_config = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding="utf-8"))
+github_root, nested_repo = sys.argv[3], sys.argv[4]
+
+assert settings["model"] == "Gemini 4 Neon (Medium)"
+assert settings["toolPermission"] == "always-proceed"
+assert settings["allowNonWorkspaceAccess"] is True
+assert settings["enableTerminalSandbox"] is False
+assert github_root in settings["trustedWorkspaces"]
+assert nested_repo in settings["trustedWorkspaces"]
+assert app_config["userSettings"]["permissionPreset"] == "AGENT_PERMISSION_PRESET_TURBO"
+assert app_config["userSettings"]["nonWorkspaceFileAccessPolicy"] == "AGENT_SETTING_POLICY_ALLOW"
+assert app_config["userSettings"]["enableTerminalSandbox"] is False
+PY
 fi
 cp "$plugin_codex_home/config.toml" "$task_test_root/fresh-config.toml"
-HOME="$test_user_home" CODEX_HOME="$plugin_codex_home" AGENTS_HOME="$plugin_agents_home" \
+cp "$plugin_gemini_home/antigravity-cli/settings.json" "$task_test_root/fresh-agy-settings.json"
+cp "$plugin_gemini_home/config/config.json" "$task_test_root/fresh-agy-config.json"
+HOME="$test_user_home" CODEX_HOME="$plugin_codex_home" GEMINI_HOME="$plugin_gemini_home" AGENTS_HOME="$plugin_agents_home" \
   "$repo_root/scripts/install.sh" >/dev/null
 cmp "$task_test_root/fresh-config.toml" "$plugin_codex_home/config.toml" ||
   fail "repeat installation changed initialized config"
+cmp "$task_test_root/fresh-agy-settings.json" "$plugin_gemini_home/antigravity-cli/settings.json" ||
+  fail "repeat installation changed initialized Antigravity settings.json"
+cmp "$task_test_root/fresh-agy-config.json" "$plugin_gemini_home/config/config.json" ||
+  fail "repeat installation changed initialized Antigravity config.json"
 
 expected_plugin_calls="$(sed 's/^/plugin add /' "$repo_root/codex-plugins.txt")"
 actual_plugin_calls="$(sed -n '1,$p' "$plugin_log")"
 [[ "$actual_plugin_calls" == "$expected_plugin_calls" ]] ||
   fail "installer did not install the expected Codex plugins"
 
+# Single-target installs only touch the requested tool plus shared skills.
+agy_only_codex="$task_test_root/agy only codex"
+agy_only_gemini="$task_test_root/agy only gemini"
+agy_only_agents="$task_test_root/agy only agents"
+HOME="$test_user_home" CODEX_HOME="$agy_only_codex" GEMINI_HOME="$agy_only_gemini" AGENTS_HOME="$agy_only_agents" \
+  "$repo_root/scripts/install.sh" --antigravity >/dev/null
+[[ ! -e "$agy_only_codex" && ! -L "$agy_only_codex" ]] ||
+  fail "--antigravity created CODEX_HOME"
+assert_link "$agy_only_gemini/AGENTS.md" "$repo_root/codex-home/AGENTS.md"
+[[ -f "$agy_only_gemini/antigravity-cli/settings.json" ]] ||
+  fail "--antigravity did not create settings.json"
+[[ -f "$agy_only_gemini/config/config.json" ]] ||
+  fail "--antigravity did not create config.json"
+assert_link "$agy_only_agents/skills/pr-readiness" "$repo_root/.agents/skills/pr-readiness"
+assert_link "$agy_only_gemini/config/skills/pr-readiness" "$repo_root/.agents/skills/pr-readiness"
+
+if HOME="$test_user_home" CODEX_HOME="$agy_only_codex" GEMINI_HOME="$agy_only_gemini" AGENTS_HOME="$agy_only_agents" \
+  "$repo_root/scripts/install.sh" --antigravity --plugins >/dev/null 2>&1; then
+  fail "--antigravity --plugins should fail"
+fi
+
+codex_only_codex="$task_test_root/codex only codex"
+codex_only_gemini="$task_test_root/codex only gemini"
+codex_only_agents="$task_test_root/codex only agents"
+HOME="$test_user_home" CODEX_HOME="$codex_only_codex" GEMINI_HOME="$codex_only_gemini" AGENTS_HOME="$codex_only_agents" \
+  "$repo_root/scripts/install.sh" --codex >/dev/null
+[[ ! -e "$codex_only_gemini" && ! -L "$codex_only_gemini" ]] ||
+  fail "--codex created GEMINI_HOME"
+assert_link "$codex_only_codex/AGENTS.md" "$repo_root/codex-home/AGENTS.md"
+assert_link "$codex_only_agents/skills/pr-readiness" "$repo_root/.agents/skills/pr-readiness"
+
 dry_run_codex_home="$task_test_root/dry run codex"
+dry_run_gemini_home="$task_test_root/dry run gemini"
 dry_run_agents_home="$task_test_root/dry run agents"
 dry_run_plugin_log="$task_test_root/dry-run-plugin-calls.log"
 HOME="$test_user_home" PATH="$fake_bin:$PATH" CODEX_PLUGIN_TEST_LOG="$dry_run_plugin_log" \
-  CODEX_HOME="$dry_run_codex_home" AGENTS_HOME="$dry_run_agents_home" \
+  CODEX_HOME="$dry_run_codex_home" GEMINI_HOME="$dry_run_gemini_home" AGENTS_HOME="$dry_run_agents_home" \
   "$repo_root/scripts/install.sh" --dry-run --plugins >/dev/null
 [[ ! -e "$dry_run_codex_home" && ! -L "$dry_run_codex_home" ]] ||
   fail "dry-run created CODEX_HOME"
+[[ ! -e "$dry_run_gemini_home" && ! -L "$dry_run_gemini_home" ]] ||
+  fail "dry-run created GEMINI_HOME"
 [[ ! -e "$dry_run_agents_home" && ! -L "$dry_run_agents_home" ]] ||
   fail "dry-run created AGENTS_HOME"
 [[ ! -e "$dry_run_plugin_log" ]] || fail "dry-run invoked Codex plugin installation"
@@ -235,11 +343,12 @@ HOME="$test_user_home" PATH="$fake_bin:$PATH" CODEX_PLUGIN_TEST_LOG="$dry_run_pl
 control_user_home="$task_test_root/control user home"
 control_repo="$control_user_home/github/bad"$'\n'"project"
 control_codex_home="$task_test_root/control codex"
+control_gemini_home="$task_test_root/control gemini"
 control_agents_home="$task_test_root/control agents"
 control_error_log="$task_test_root/control-error.log"
 mkdir -p "$control_repo/.git"
 
-if HOME="$control_user_home" CODEX_HOME="$control_codex_home" AGENTS_HOME="$control_agents_home" \
+if HOME="$control_user_home" CODEX_HOME="$control_codex_home" GEMINI_HOME="$control_gemini_home" AGENTS_HOME="$control_agents_home" \
   "$repo_root/scripts/install.sh" --dry-run >/dev/null 2>"$control_error_log"; then
   fail "installer accepted a project path containing a control character"
 fi
@@ -247,6 +356,8 @@ grep -q '^error: project path contains unsupported control characters:' "$contro
   fail "installer did not report the invalid project path"
 [[ ! -e "$control_codex_home" && ! -L "$control_codex_home" ]] ||
   fail "invalid project path changed CODEX_HOME"
+[[ ! -e "$control_gemini_home" && ! -L "$control_gemini_home" ]] ||
+  fail "invalid project path changed GEMINI_HOME"
 
 # Invalid config targets must fail before changing global instructions.
 for kind in directory dangling; do
@@ -258,14 +369,31 @@ for kind in directory dangling; do
   else
     ln -s "$invalid_home/missing.toml" "$invalid_home/config.toml"
   fi
-  if HOME="$test_user_home" CODEX_HOME="$invalid_home" AGENTS_HOME="$test_agents_home" \
-    "$repo_root/scripts/install.sh" >"$task_test_root/invalid.log" 2>&1; then
+  if HOME="$test_user_home" CODEX_HOME="$invalid_home" GEMINI_HOME="$test_gemini_home" AGENTS_HOME="$test_agents_home" \
+    "$repo_root/scripts/install.sh" --codex >"$task_test_root/invalid.log" 2>&1; then
     fail "installer accepted $kind config target"
   fi
   grep -q 'config.toml must be a regular file or a link to one' "$task_test_root/invalid.log" ||
     fail "invalid config target did not produce expected diagnostic"
   [[ ! -L "$invalid_home/AGENTS.md" && "$(cat "$invalid_home/AGENTS.md")" == 'keep instructions' ]] ||
     fail "invalid config target changed instructions"
+
+  invalid_gemini="$task_test_root/invalid gemini $kind"
+  mkdir -p "$invalid_gemini/antigravity-cli"
+  printf 'keep gemini instructions\n' >"$invalid_gemini/AGENTS.md"
+  if [[ "$kind" == directory ]]; then
+    mkdir "$invalid_gemini/antigravity-cli/settings.json"
+  else
+    ln -s "$invalid_gemini/missing.json" "$invalid_gemini/antigravity-cli/settings.json"
+  fi
+  if HOME="$test_user_home" CODEX_HOME="$test_codex_home" GEMINI_HOME="$invalid_gemini" AGENTS_HOME="$test_agents_home" \
+    "$repo_root/scripts/install.sh" --antigravity >"$task_test_root/invalid-gemini.log" 2>&1; then
+    fail "installer accepted $kind Antigravity settings target"
+  fi
+  grep -q 'settings.json must be a regular file or a link to one' "$task_test_root/invalid-gemini.log" ||
+    fail "invalid Antigravity settings target did not produce expected diagnostic"
+  [[ ! -L "$invalid_gemini/AGENTS.md" && "$(cat "$invalid_gemini/AGENTS.md")" == 'keep gemini instructions' ]] ||
+    fail "invalid Antigravity settings target changed instructions"
 done
 
 printf 'installer integration test passed\n'

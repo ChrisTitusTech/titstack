@@ -14,15 +14,20 @@ wants the same safe Codex baseline in multiple repositories.
 
 ## Required behavior
 
-- Install global Codex instructions, configuration, rules, local-model
-  profiles, and reusable skills from this repository.
+- Install global agent instructions, Antigravity defaults (`Gemini 4 Neon
+  (Medium)` and Turbo/allow-all access), Codex configuration, rules,
+  local-model profiles, and reusable skills from this repository, with optional
+  single-tool targeting (`--antigravity` / `--codex`, `-Antigravity` /
+  `-Codex`).
 - Optionally install an explicit list of recommended Codex plugins from
   configured marketplaces.
 - Trust the current user's `~/github` directory and every Git worktree
-  discovered recursively beneath it when initializing an absent config.
-- Preserve existing `config.toml` files and links to files without rewriting
-  personal settings, comments, or trust decisions. Reject invalid target types
-  before changing managed files.
+  discovered recursively beneath it when initializing an absent config
+  (`~/.codex/config.toml` or `~/.gemini/antigravity-cli/settings.json`).
+- Preserve existing `config.toml`, `antigravity-cli/settings.json`, and
+  `config/config.json` files and links to files without rewriting personal
+  settings, comments, or trust decisions. Reject invalid target types before
+  changing managed files.
 - Preview installation without changing the target system.
 - Preserve existing managed targets in timestamped backups before replacement.
 - Leave credentials, sessions, history, caches, plugin state, and runtime
@@ -44,10 +49,16 @@ wants the same safe Codex baseline in multiple repositories.
 
 ## Architecture
 
-- `codex-home/` contains portable files installed into `CODEX_HOME`.
-- The installer renders `config.toml` with machine-specific exact trust entries
-  only when absent, while linking the other managed files.
-- `.agents/skills/` contains reusable workflows linked into `AGENTS_HOME`.
+- `antigravity-home/` contains portable defaults installed into `GEMINI_HOME`
+  (`antigravity-cli/settings.json` and `config/config.json`) only when absent.
+- `codex-home/` contains portable files installed into `CODEX_HOME` and shared
+  global instructions linked to both `CODEX_HOME/AGENTS.md` and
+  `GEMINI_HOME/AGENTS.md`.
+- The installer renders `config.toml` and `antigravity-cli/settings.json` with
+  machine-specific exact trust entries only when absent, while linking the other
+  managed files.
+- `.agents/skills/` contains reusable workflows linked into `AGENTS_HOME/skills`
+  and `GEMINI_HOME/config/skills`.
 - `scripts/install.sh` and `scripts/install.ps1` perform user-scoped
   installation.
 - `codex-plugins.txt` records plugin selectors installed only through the

@@ -5,19 +5,25 @@ Run the commands below from the repository checkout. For a quick start, see
 
 ## Before you install
 
-You need Git and an installed, authenticated Codex CLI or desktop app. This
-repository configures Codex; it does not install Codex or provide model access.
-Linux and macOS use Bash and standard command-line utilities. Windows uses
-PowerShell and requires permission to create symbolic links (enable Developer
-Mode for installation without an administrator terminal).
+You need Git and an installed, authenticated Antigravity (App, CLI `agy`, or
+IDE) and/or Codex CLI or desktop app. This repository configures Antigravity and
+Codex; it does not install them or provide model access. Linux and macOS use
+Bash and standard command-line utilities. Windows uses PowerShell and requires
+permission to create symbolic links (enable Developer Mode for installation
+without an administrator terminal).
 
-Review [the configuration](../codex-home/config.toml) and
-[global instructions](../codex-home/AGENTS.md) first. The defaults select GPT-6
+Review [Antigravity CLI settings](../antigravity-home/settings.json),
+[Antigravity App defaults](../antigravity-home/config.json),
+[Codex configuration](../codex-home/config.toml), and
+[global instructions](../codex-home/AGENTS.md) first. Antigravity defaults
+select `Gemini 4 Neon (Medium)`, `toolPermission = "always-proceed"`,
+`allowNonWorkspaceAccess = true`, `enableTerminalSandbox = false`, and the App
+**Turbo** preset (`AGENT_PERMISSION_PRESET_TURBO`). Codex defaults select GPT-6
 Astra, disable approval prompts, and grant full filesystem access
-(`approval_policy = "never"`, `sandbox_mode = "danger-full-access"`). They also
+(`approval_policy = "never"`, `sandbox_mode = "danger-full-access"`). Both
 authorize local commits and trust repositories under `~/github`. These are
 opinionated defaults that you should adapt to your workflow before installing.
-For sandboxed use with approval prompts, change the two settings to
+For sandboxed Codex use with approval prompts, change the two settings to
 `approval_policy = "on-request"` and `sandbox_mode = "workspace-write"`.
 See the official [configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
 
@@ -54,11 +60,14 @@ not changed by default.
 
 The installer manages:
 
+- `antigravity-home/` defaults into `~/.gemini/antigravity-cli/settings.json` and `~/.gemini/config/config.json` (when absent), plus `~/.gemini/AGENTS.md` and `~/.gemini/config/skills/`
 - `codex-home/` configuration and rules in `~/.codex/`
 - `.agents/skills/` into `~/.agents/skills/`
 
-An existing `config.toml` is left byte-for-byte unchanged, including model
-choices, MCP servers, project trust, comments, and unknown settings. A symbolic
+Use `--antigravity` or `--codex` on Linux/macOS (`-Antigravity` or `-Codex` on Windows) to install only one tool. Without either flag, both are installed.
+
+Existing `config.toml`, `settings.json`, and `config.json` files are left byte-for-byte unchanged, including model
+choices, MCP servers, plugins, project trust, comments, and unknown settings. A symbolic
 link to an existing config file is also preserved. Directories and broken
 config links fail before any managed files are changed. The installer does
 not validate or repair an existing config. Explicit plugin installation can
@@ -70,9 +79,9 @@ backed up. Customizing these linked files edits the checkout. Keep such changes
 in your own fork. Unrelated skills and runtime files remain untouched.
 The dry run lists file operations, not a configuration diff.
 
-Both installers honor `CODEX_HOME` and `AGENTS_HOME` for custom destinations.
-The defaults are `~/.codex` and `~/.agents` (under the Windows user profile on
-Windows). Do not point either destination at this checkout.
+Both installers honor `GEMINI_HOME`, `CODEX_HOME`, and `AGENTS_HOME` for custom destinations.
+The defaults are `~/.gemini`, `~/.codex`, and `~/.agents` (under the Windows user profile on
+Windows). Do not point any destination at this checkout.
 
 ### Trust GitHub projects
 

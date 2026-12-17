@@ -1,0 +1,26 @@
+{
+  "model": "Gemini 4 Neon (Medium)",
+  "agentMode": "accept-edits",
+  "toolPermission": "always-proceed",
+  "allowNonWorkspaceAccess": true,
+  "enableTerminalSandbox": false,
+  "queuedMessages": "queue",
+  "permissions": {
+    "allow": [
+      "read_file(*)",
+      "write_file(*)",
+      "command(*)",
+      "read_url(*)",
+      "execute_url(*)",
+      "mcp(*)"
+    ],
+    "deny": [
+      "command(gh repo delete)",
+      "command(git reset --hard)",
+      "command(git clean)",
+      "command(git push --force)",
+      "command(git push -f)",
+      "command(git push --force-with-lease)"
+    ]
+  }
+}
