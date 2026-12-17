@@ -147,5 +147,7 @@ copies in backups before replacing them with managed links. Plugin-owned
 caches remain untouched; future upstream updates need re-auditing.
 
 Credentials, session data, runtime caches, and plugin settings are not copied
-into this repository. Required verification remains `./scripts/validate.sh`,
-skill frontmatter validation, and `codex review --uncommitted` after local gates.
+into this repository. Required verification remains the repository validation
+scripts (`./scripts/validate.sh` or `./scripts/validate.ps1`), skill frontmatter
+validation, and local review (`coderabbit` CLI or fallback) after local gates
+(see `AGENTS.md`).
