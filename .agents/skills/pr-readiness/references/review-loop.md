@@ -10,7 +10,8 @@ investigating, editing, running local review, or polling hosted checks:
 
 - When authorized for remote PR actions, confirm first that the PR is still
   open (if already merged or closed, stop and report) and record whether it was
-  already a draft (`isDraft`) before the guard runs.
+  already a draft (`isDraft`) and whether its title already had a `WIP:` prefix
+  before the guard runs.
 - Immediately disable auto-merge (`gh pr merge <pr-number> [-R <owner>/<repo>]
   --disable-auto`), remove the PR from any merge queue if queued, convert it to
   draft (`gh pr ready <pr-number> [-R <owner>/<repo>] --undo` when supported;
@@ -20,14 +21,18 @@ investigating, editing, running local review, or polling hosted checks:
   --title "WIP: ..."`).
 - Keep draft + `WIP:` while iterating or if handing back unresolved. Before
   releasing draft + `WIP:` after the pushback is resolved, validated, and
-  pushed, re-check live PR comments and reviews to confirm no newer objection
-  arrived since the guard ran: remove the `WIP:` prefix and run
-  `gh pr ready <pr-number>` only when this guard created the draft, no newer
-  objection exists, and the user confirmed readiness (or re-authorized marking
-  it ready after pushback). If draft origin is unknown (for example after
-  interruption or handoff), the PR was already a user-requested draft, or a
-  newer objection exists, keep draft state and ask an authorized operator to
-  confirm release.
+  pushed, re-check live PR `headRefOid` (confirming it still matches the
+  validated head SHA; reconcile any head change first) and live PR comments and
+  reviews (confirming no newer objection arrived since the guard ran):
+  - If this guard created the draft, no newer objection exists, and the user
+    confirmed readiness (or re-authorized marking it ready on that validated
+    SHA), remove any guard-added `WIP:` prefix and run `gh pr ready <pr-number>`.
+  - If the PR was already a user-requested draft before pushback, keep draft
+    state and remove only a guard-added `WIP:` prefix once the pushback is
+    resolved (preserve any pre-existing `WIP:` prefix).
+  - If draft origin is unknown (for example after interruption or handoff) or a
+    newer objection exists, keep draft state and ask an authorized operator to
+    confirm release.
 - When remote writes are not authorized, report that the open PR should be
   converted to draft with auto-merge disabled manually before iterating.
 
@@ -188,13 +193,14 @@ falsely claiming zero unresolved threads). Exit codes:
 - `0`: Remote gates pass on the exact expected SHA (`clean_and_approved`).
   Complete the local worktree, manual-test, and PR-description checks in
   Section 5 before treating the PR as ready.
-- `1`: Action needed; inspect stdout JSON `reason` (`checks_failed`,
-  `unresolved_threads`, `review_body_findings`, `changes_requested`,
-  `review_required`, `blocked`, `unstable`, `merge_conflict`, `behind_base`,
-  `coderabbit_rate_limited`, `coderabbit_paused_or_skipped`, `review_stalled`,
-  `head_changed`, `draft`, `merged`, `closed`, `timeout`,
-  `threads_unchecked_rest_fallback`, `waiting` when `--once` runs while gates
-  are pending, or `api_error`). Pass
+- `1`: Action needed; inspect stdout JSON `reason` (`checks_failed` (for a
+  failing non-required check when `mergeStateStatus` is `UNSTABLE`, verify
+  required checks directly per Section 5), `unresolved_threads`,
+  `review_body_findings`, `changes_requested`, `review_required`, `blocked`,
+  `unstable`, `merge_conflict`, `behind_base`, `coderabbit_rate_limited`,
+  `coderabbit_paused_or_skipped`, `review_stalled`, `head_changed`, `draft`,
+  `merged`, `closed`, `timeout`, `threads_unchecked_rest_fallback`, `waiting`
+  when `--once` runs while gates are pending, or `api_error`). Pass
   `--no-require-coderabbit` only when CodeRabbit is not configured for the
   repository or after switching to the rate-limit/credit/cap fallback.
 - `2`: Usage error or missing `gh`.
@@ -317,7 +323,10 @@ review-body findings, and any failed CI check on the latest SHA:
    resolved). For a verified false positive or deferred `nit` reported only in
    a review body (with no thread to reply to or resolve, causing
    `review_body_findings`), post a brief top-level PR comment recording the
-   rationale and referencing the review ID. If that review is dismissible
+   rationale and referencing the review ID only when explicitly authorized for
+   remote PR comments (without remote-comment authorization, record the
+   rationale and review ID in the final report instead). If that review is
+   dismissible
    (GitHub only permits dismissing `CHANGES_REQUESTED` or `APPROVED` reviews;
    `COMMENTED` reviews return HTTP `422`), and when authorized for remote
    review actions and permitted by repository write/maintain/admin roles (not

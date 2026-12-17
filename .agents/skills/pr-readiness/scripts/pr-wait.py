@@ -924,6 +924,16 @@ def watch_pr(
             }
 
         elapsed = monotonic_fn() - start
+        if monotonic_fn() >= deadline:
+            timeout_payload = dict(last_payload) if last_payload is not None else {"repo": repo, "pr": number}
+            timeout_payload.update(
+                {
+                    "decision": "action_needed",
+                    "reason": "timeout",
+                    "elapsedSeconds": round(elapsed, 1),
+                }
+            )
+            return 1, timeout_payload
         if pinned_sha is None:
             pinned_sha = str(pr.get("headRefOid") or "")
 

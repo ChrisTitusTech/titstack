@@ -755,6 +755,34 @@ class PrWaitTests(unittest.TestCase):
         self.assertEqual(mp_payload["reason"], "timeout")
         self.assertIn("CodeRabbit", mp_payload.get("pendingGates", []))
 
+        # Advancing the clock past deadline during final comments fetch must return timeout, not ready.
+        fin_now = [0.0]
+
+        class SlowCommentsClient(StepFakeClient):
+            def fetch_issue_comments(self, repo, number):
+                fin_now[0] += 65.0
+                return super().fetch_issue_comments(repo, number)
+
+        fin_client = SlowCommentsClient(
+            [{"pr": base_pr(), "check_runs": success_runs()}],
+            graphql_rem=500,
+        )
+        fin_code, fin_payload = pr_wait.watch_pr(
+            client=fin_client,
+            repo="ChrisTitusTech/titstack",
+            number=8,
+            expected_sha="806e241",
+            interval=10,
+            timeout=60,
+            stall_timeout=30,
+            once=False,
+            require_coderabbit=True,
+            sleep_fn=lambda _: None,
+            monotonic_fn=lambda: fin_now[0],
+        )
+        self.assertEqual(fin_code, 1)
+        self.assertEqual(fin_payload["reason"], "timeout")
+
     def test_watch_recovers_from_transient_error_and_reaches_ready(self):
         now = [0.0]
 
