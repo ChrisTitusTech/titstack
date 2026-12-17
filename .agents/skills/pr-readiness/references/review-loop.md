@@ -18,10 +18,16 @@ investigating, editing, running local review, or polling hosted checks:
   before continuing because a `WIP:` title alone does not block merging), and
   prefix the title with `WIP:` if not already prefixed (`gh pr edit <pr-number>
   --title "WIP: ..."`).
-- Keep draft + `WIP:` while iterating or if handing back unresolved. Once the
-  pushback is resolved, validated, and pushed, remove the `WIP:` prefix and run
-  `gh pr ready <pr-number>` only when this guard created the draft (preserve
-  any PR that was already a user-requested draft before pushback).
+- Keep draft + `WIP:` while iterating or if handing back unresolved. Before
+  releasing draft + `WIP:` after the pushback is resolved, validated, and
+  pushed, re-check live PR comments and reviews to confirm no newer objection
+  arrived since the guard ran: remove the `WIP:` prefix and run
+  `gh pr ready <pr-number>` only when this guard created the draft, no newer
+  objection exists, and the user confirmed readiness (or re-authorized marking
+  it ready after pushback). If draft origin is unknown (for example after
+  interruption or handoff), the PR was already a user-requested draft, or a
+  newer objection exists, keep draft state and ask an authorized operator to
+  confirm release.
 - When remote writes are not authorized, report that the open PR should be
   converted to draft with auto-merge disabled manually before iterating.
 
@@ -308,7 +314,22 @@ review-body findings, and any failed CI check on the latest SHA:
    brief, factual reply on the thread explaining why it does not apply or is
    deferred and resolve the thread (otherwise leave the thread unedited and
    report the still-open thread as a blocker if required conversations must be
-   resolved).
+   resolved). For a verified false positive or deferred `nit` reported only in
+   a review body (with no thread to reply to or resolve, causing
+   `review_body_findings`), post a brief top-level PR comment recording the
+   rationale and referencing the review ID. If that review is dismissible
+   (GitHub only permits dismissing `CHANGES_REQUESTED` or `APPROVED` reviews;
+   `COMMENTED` reviews return HTTP `422`), and when authorized for remote
+   review actions and permitted by repository write/maintain/admin roles (not
+   blocked by branch protection/rulesets), dismiss it via
+   `gh api -X PUT repos/<owner>/<repo>/pulls/<pr-number>/reviews/<review-id>/dismissals -f message="..."`
+   so `review_body_findings` clears (otherwise stop and report the review ID
+   for an authorized maintainer to dismiss). If the finding is on a
+   non-dismissible `COMMENTED` review and no superseding `APPROVED` review is
+   expected on the current SHA, do not call `/dismissals`; instead verify all
+   remaining Section 5 gates directly rather than looping `pr-wait.py` on
+   `review_body_findings`, and document the verified false-positive review ID
+   in the final report.
 6. **Human-only or conversation-resolution blockers:** If `reviewDecision` is
    `CHANGES_REQUESTED` / `REVIEW_REQUIRED` or `mergeStateStatus` is `BLOCKED`
    due to non-actionable open threads or required human re-review, report the

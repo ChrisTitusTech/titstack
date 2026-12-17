@@ -38,6 +38,7 @@ FAILING_CHECK_CONCLUSIONS = frozenset(
 )
 PASSING_CHECK_CONCLUSIONS = frozenset({"success", "neutral", "skipped"})
 CODERABBIT_LOGINS = frozenset({"coderabbitai", "coderabbitai[bot]", "coderabbit", "coderabbit[bot]"})
+CODERABBIT_APP_SLUGS = frozenset({"coderabbitai", "coderabbit"})
 
 RATE_LIMIT_PATTERNS = (
     re.compile(r"rate\s+limit(?:ed|\s+exceeded)", re.IGNORECASE),
@@ -112,6 +113,11 @@ class GhError(RuntimeError):
         super().__init__(message)
         self.transient = transient
         self.rate_limited = rate_limited
+
+
+class DeadlineExceededError(GhError):
+    def __init__(self, message: str = "watch timeout exceeded") -> None:
+        super().__init__(message, transient=False, rate_limited=False)
 
 
 class UsageError(ValueError):
@@ -201,10 +207,24 @@ def is_rate_limit_error(stderr: str) -> bool:
 
 
 class GhClient:
-    def __init__(self, gh_bin: str = "gh") -> None:
+    def __init__(self, gh_bin: str = "gh", monotonic_fn=time.monotonic) -> None:
         self.gh_bin = gh_bin
+        self.monotonic_fn = monotonic_fn
+        self._deadline: float | None = None
+
+    def set_deadline(self, deadline: float | None) -> None:
+        self._deadline = deadline
+
+    def _call_timeout(self) -> float:
+        if self._deadline is None:
+            return float(GH_CALL_TIMEOUT_SECONDS)
+        remaining = self._deadline - self.monotonic_fn()
+        if remaining <= 0:
+            raise DeadlineExceededError()
+        return min(float(GH_CALL_TIMEOUT_SECONDS), remaining)
 
     def run_json(self, args: list[str]) -> Any:
+        call_timeout = self._call_timeout()
         cmd = [self.gh_bin, *args]
         try:
             proc = subprocess.run(
@@ -214,11 +234,13 @@ class GhClient:
                 encoding="utf-8",
                 errors="replace",
                 check=False,
-                timeout=GH_CALL_TIMEOUT_SECONDS,
+                timeout=call_timeout,
             )
         except subprocess.TimeoutExpired as exc:
+            if self._deadline is not None and self.monotonic_fn() >= self._deadline:
+                raise DeadlineExceededError() from exc
             raise GhError(
-                f"gh timed out after {GH_CALL_TIMEOUT_SECONDS}s",
+                f"gh timed out after {call_timeout:.1f}s",
                 transient=True,
             ) from exc
         except FileNotFoundError as exc:
@@ -252,6 +274,8 @@ class GhClient:
     def graphql_remaining(self) -> int | None:
         try:
             data = self.run_json(["api", "rate_limit"])
+        except DeadlineExceededError:
+            raise
         except GhError:
             return None
         if not isinstance(data, dict):
@@ -425,6 +449,16 @@ class GhClient:
 
 def matches_any(text: str, patterns: tuple[re.Pattern[str], ...]) -> bool:
     return any(p.search(text) for p in patterns)
+
+
+def is_coderabbit_check_run(run: dict[str, Any]) -> bool:
+    if str(run.get("name") or "").lower() != "coderabbit":
+        return False
+    app = run.get("app")
+    if not isinstance(app, dict):
+        return False
+    slug = str(app.get("slug") or "").lower()
+    return slug in CODERABBIT_APP_SLUGS
 
 
 def latest_check_runs_by_key(runs: list[dict[str, Any]]) -> dict[tuple[Any, str], dict[str, Any]]:
@@ -608,7 +642,7 @@ def evaluate_snapshot(
     cr_run: dict[str, Any] | None = None
 
     for (_, name), run in sorted(latest_runs.items(), key=lambda kv: (kv[0][1], str(kv[0][0]))):
-        if name.lower() == "coderabbit":
+        if is_coderabbit_check_run(run):
             if cr_run is None or int(run.get("id") or 0) >= int(cr_run.get("id") or 0):
                 cr_run = run
         status = str(run.get("status") or "")
@@ -702,7 +736,14 @@ def evaluate_snapshot(
     if failed_checks:
         return "action_needed", "checks_failed", details
 
-    non_cr_pending = [c for c in pending_checks if c.lower() != "coderabbit"]
+    non_cr_pending = [
+        str(run.get("name") or "")
+        for run in latest_runs.values()
+        if str(run.get("status") or "") != "completed" and not is_coderabbit_check_run(run)
+    ]
+    if status_total > 0 and status_state == "pending":
+        non_cr_pending.append("commit-status")
+    non_cr_pending.sort()
     gates_pending: list[str] = []
     if mergeable == "UNKNOWN" or merge_state == "UNKNOWN":
         gates_pending.append("mergeability")
@@ -749,7 +790,15 @@ def fetch_snapshot(
     repo: str,
     number: int,
     prefer_graphql: bool,
+    *,
+    deadline: float | None = None,
+    monotonic_fn=time.monotonic,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
+    if hasattr(client, "set_deadline"):
+        client.set_deadline(deadline)
+    if deadline is not None and monotonic_fn() >= deadline:
+        raise DeadlineExceededError()
+
     owner, name = repo.split("/", 1)
     use_graphql = prefer_graphql
     if use_graphql:
@@ -758,11 +807,18 @@ def fetch_snapshot(
             log(f"GraphQL quota low ({remaining} remaining); falling back to REST")
             use_graphql = False
 
+    if deadline is not None and monotonic_fn() >= deadline:
+        raise DeadlineExceededError()
+
     if use_graphql:
         try:
             pr = client.fetch_pr_graphql(owner, name, number)
+        except DeadlineExceededError:
+            raise
         except GhError as exc:
             if exc.rate_limited:
+                if deadline is not None and monotonic_fn() >= deadline:
+                    raise DeadlineExceededError() from exc
                 log("GraphQL rate limit hit; falling back to REST")
                 pr = client.fetch_pr_rest(repo, number)
             else:
@@ -774,9 +830,17 @@ def fetch_snapshot(
     if not SHA_PATTERN.match(sha):
         raise GhError(f"invalid PR headRefOid from GitHub response: {sha!r}")
 
+    if deadline is not None and monotonic_fn() >= deadline:
+        raise DeadlineExceededError()
     check_runs = client.fetch_check_runs(repo, sha)
+    if deadline is not None and monotonic_fn() >= deadline:
+        raise DeadlineExceededError()
     commit_status = client.fetch_commit_status(repo, sha)
+    if deadline is not None and monotonic_fn() >= deadline:
+        raise DeadlineExceededError()
     reviews = client.fetch_reviews(repo, number)
+    if deadline is not None and monotonic_fn() >= deadline:
+        raise DeadlineExceededError()
     comments = client.fetch_issue_comments(repo, number)
     return pr, check_runs, commit_status, reviews, comments
 
@@ -797,24 +861,59 @@ def watch_pr(
     monotonic_fn=time.monotonic,
 ) -> tuple[int, dict[str, Any]]:
     start = monotonic_fn()
+    deadline = start + float(timeout)
     transient_failures = 0
     pinned_sha = expected_sha
     last_status_line = ""
+    last_payload: dict[str, Any] | None = None
+    last_error: str | None = None
 
     while True:
-        elapsed = monotonic_fn() - start
         try:
             pr, check_runs, commit_status, reviews, comments = fetch_snapshot(
-                client, repo, number, prefer_graphql=prefer_graphql
+                client,
+                repo,
+                number,
+                prefer_graphql=prefer_graphql,
+                deadline=deadline,
+                monotonic_fn=monotonic_fn,
             )
             transient_failures = 0
+            last_error = None
+        except DeadlineExceededError:
+            elapsed = monotonic_fn() - start
+            timeout_payload = dict(last_payload) if last_payload is not None else {"repo": repo, "pr": number}
+            timeout_payload.update(
+                {
+                    "decision": "action_needed",
+                    "reason": "timeout",
+                    "elapsedSeconds": round(elapsed, 1),
+                }
+            )
+            if last_error:
+                timeout_payload["error"] = last_error
+            return 1, timeout_payload
         except GhError as exc:
+            elapsed = monotonic_fn() - start
+            last_error = str(exc)
             if exc.transient and not once:
                 transient_failures += 1
                 log(f"transient gh error ({transient_failures}/{MAX_TRANSIENT_FAILURES}): {exc}")
-                if transient_failures < MAX_TRANSIENT_FAILURES and elapsed < timeout:
-                    sleep_fn(max(1.0, min(float(interval), float(timeout) - elapsed)))
+                remaining_budget = deadline - monotonic_fn()
+                if transient_failures < MAX_TRANSIENT_FAILURES and remaining_budget > float(interval):
+                    sleep_fn(float(interval))
                     continue
+                if remaining_budget <= float(interval):
+                    timeout_payload = dict(last_payload) if last_payload is not None else {"repo": repo, "pr": number}
+                    timeout_payload.update(
+                        {
+                            "decision": "action_needed",
+                            "reason": "timeout",
+                            "error": str(exc),
+                            "elapsedSeconds": round(elapsed, 1),
+                        }
+                    )
+                    return 1, timeout_payload
             return 1, {
                 "decision": "action_needed",
                 "reason": "api_error",
@@ -824,6 +923,7 @@ def watch_pr(
                 "elapsedSeconds": round(elapsed, 1),
             }
 
+        elapsed = monotonic_fn() - start
         if pinned_sha is None:
             pinned_sha = str(pr.get("headRefOid") or "")
 
@@ -846,6 +946,7 @@ def watch_pr(
             "pr": number,
             **details,
         }
+        last_payload = payload
 
         if decision == "ready":
             return 0, payload
@@ -861,8 +962,13 @@ def watch_pr(
             log(status_line)
             last_status_line = status_line
 
-        remaining_wait = max(1.0, min(float(interval), float(timeout) - elapsed))
-        sleep_fn(remaining_wait)
+        remaining_budget = deadline - monotonic_fn()
+        if remaining_budget <= 0:
+            payload["decision"] = "action_needed"
+            payload["reason"] = "timeout"
+            payload["elapsedSeconds"] = round(monotonic_fn() - start, 1)
+            return 1, payload
+        sleep_fn(min(float(interval), remaining_budget))
 
 
 def build_parser() -> argparse.ArgumentParser:

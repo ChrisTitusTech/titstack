@@ -43,6 +43,7 @@ def success_runs(sha="806e2411fc3aa10b86a4e55561d75fa96a7ac91c"):
         {
             "id": 2,
             "name": "CodeRabbit",
+            "app": {"id": 347564, "slug": "coderabbitai"},
             "status": "completed",
             "conclusion": "success",
             "head_sha": sha,
@@ -207,7 +208,13 @@ class PrWaitTests(unittest.TestCase):
         comments = [{"user": {"login": "coderabbitai[bot]"}, "body": "Rate limit exceeded."}]
         runs = [
             {"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"},
-            {"id": 2, "name": "CodeRabbit", "status": "completed", "conclusion": "skipped"},
+            {
+                "id": 2,
+                "name": "CodeRabbit",
+                "app": {"slug": "coderabbitai"},
+                "status": "completed",
+                "conclusion": "skipped",
+            },
         ]
         decision, reason, _ = pr_wait.evaluate_snapshot(
             pr=base_pr(reviewDecision=""),
@@ -227,8 +234,8 @@ class PrWaitTests(unittest.TestCase):
         sha = "806e2411fc3aa10b86a4e55561d75fa96a7ac91c"
         runs = [
             {"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"},
-            {"id": 2, "name": "CodeRabbit", "status": "completed", "conclusion": "skipped"},
-            {"id": 3, "name": "CodeRabbit", "status": "in_progress", "conclusion": None},
+            {"id": 2, "name": "CodeRabbit", "app": {"slug": "coderabbitai"}, "status": "completed", "conclusion": "skipped"},
+            {"id": 3, "name": "CodeRabbit", "app": {"slug": "coderabbitai"}, "status": "in_progress", "conclusion": None},
         ]
         reviews = [{"user": {"login": "coderabbitai[bot]"}, "state": "DISMISSED", "commit_id": sha}]
         comments = [{"user": {"login": "coderabbitai[bot]"}, "body": "Rate limit exceeded."}]
@@ -266,6 +273,7 @@ class PrWaitTests(unittest.TestCase):
             {
                 "id": 2,
                 "name": "CodeRabbit",
+                "app": {"slug": "coderabbitai"},
                 "status": "completed",
                 "conclusion": "skipped",
                 "output": {"title": "Review paused", "summary": "Result: Skipped - Review paused"},
@@ -553,6 +561,200 @@ class PrWaitTests(unittest.TestCase):
         self.assertTrue(ctx.exception.transient)
         self.assertEqual(mock_run.call_args.kwargs.get("timeout"), pr_wait.GH_CALL_TIMEOUT_SECONDS)
 
+    def test_spoofed_coderabbit_check_run_is_ignored_for_completion_and_notices(self):
+        spoofed_success = [
+            {"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"},
+            {
+                "id": 2,
+                "name": "CodeRabbit",
+                "app": {"id": 999999, "slug": "other-app"},
+                "status": "completed",
+                "conclusion": "success",
+            },
+        ]
+        decision, reason, details = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision=""),
+            expected_sha="806e241",
+            check_runs=spoofed_success,
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=[],
+            elapsed_seconds=20,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision, reason), ("pending", "waiting"))
+        self.assertFalse(details["codeRabbitCompletedOnSha"])
+        self.assertIn("CodeRabbit", details["pendingGates"])
+
+        spoofed_rate_limit = [
+            {"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"},
+            {
+                "id": 2,
+                "name": "CodeRabbit",
+                "app": {"id": 999999, "slug": "other-app"},
+                "status": "completed",
+                "conclusion": "skipped",
+                "output": {"title": "Rate limit exceeded", "summary": "Rate limit exceeded"},
+            },
+        ]
+        decision2, reason2, details2 = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision=""),
+            expected_sha="806e241",
+            check_runs=spoofed_rate_limit,
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=[],
+            elapsed_seconds=20,
+            stall_timeout=300,
+            total_timeout=1800,
+        )
+        self.assertEqual((decision2, reason2), ("pending", "waiting"))
+        self.assertNotIn("codeRabbitNotice", details2)
+
+        spoofed_in_progress = [
+            {"id": 1, "name": "Validate (ubuntu-latest)", "status": "completed", "conclusion": "success"},
+            {
+                "id": 2,
+                "name": "CodeRabbit",
+                "app": {"id": 999999, "slug": "other-app"},
+                "status": "in_progress",
+                "conclusion": None,
+            },
+        ]
+        decision3, reason3, details3 = pr_wait.evaluate_snapshot(
+            pr=base_pr(reviewDecision=""),
+            expected_sha="806e241",
+            check_runs=spoofed_in_progress,
+            commit_status={"state": "pending", "total_count": 0},
+            reviews=[],
+            comments=[],
+            elapsed_seconds=20,
+            stall_timeout=300,
+            total_timeout=1800,
+            require_coderabbit=False,
+        )
+        self.assertEqual((decision3, reason3), ("pending", "waiting"))
+        self.assertIn("CodeRabbit", details3["pendingGates"])
+
+    def test_deadline_enforced_across_slow_snapshot_and_caps_subprocess_timeout(self):
+        now = [100.0]
+
+        def fake_monotonic():
+            return now[0]
+
+        client = pr_wait.GhClient("gh", monotonic_fn=fake_monotonic)
+        client.set_deadline(125.0)
+        with mock.patch.object(
+            subprocess,
+            "run",
+            side_effect=subprocess.TimeoutExpired(cmd=["gh", "api"], timeout=25.0),
+        ) as mock_run:
+            now[0] = 100.0
+            with self.assertRaises(pr_wait.GhError) as ctx:
+                client.run_json(["api", "rate_limit"])
+            self.assertEqual(mock_run.call_args.kwargs.get("timeout"), 25.0)
+            self.assertTrue(ctx.exception.transient)
+
+            now[0] = 126.0
+            with self.assertRaises(pr_wait.DeadlineExceededError):
+                client.run_json(["api", "rate_limit"])
+
+        # Slow fetch that consumes past total timeout must return timeout without sleeping again.
+        watch_now = [0.0]
+        sleeps = []
+
+        class SlowClient(StepFakeClient):
+            def fetch_pr_graphql(self, owner, name, number):
+                watch_now[0] += 65.0
+                return super().fetch_pr_graphql(owner, name, number)
+
+        slow_client = SlowClient(
+            [
+                {
+                    "pr": base_pr(),
+                    "check_runs": [
+                        {
+                            "id": 1,
+                            "name": "CodeRabbit",
+                            "app": {"slug": "coderabbitai"},
+                            "status": "in_progress",
+                            "conclusion": None,
+                        }
+                    ],
+                }
+            ],
+            graphql_rem=500,
+        )
+        code, payload = pr_wait.watch_pr(
+            client=slow_client,
+            repo="ChrisTitusTech/titstack",
+            number=8,
+            expected_sha="806e241",
+            interval=10,
+            timeout=60,
+            stall_timeout=30,
+            once=False,
+            require_coderabbit=True,
+            sleep_fn=sleeps.append,
+            monotonic_fn=lambda: watch_now[0],
+        )
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["reason"], "timeout")
+        self.assertEqual(sleeps, [])
+
+        # Multi-poll timeout sleeping up to deadline must preserve pendingGates from last snapshot.
+        mp_now = [0.0]
+
+        def mp_sleep(sec):
+            mp_now[0] += sec
+
+        mp_client = StepFakeClient(
+            [
+                {
+                    "pr": base_pr(),
+                    "check_runs": [
+                        {
+                            "id": 1,
+                            "name": "CodeRabbit",
+                            "app": {"slug": "coderabbitai"},
+                            "status": "in_progress",
+                            "conclusion": None,
+                        }
+                    ],
+                },
+                {
+                    "pr": base_pr(),
+                    "check_runs": [
+                        {
+                            "id": 1,
+                            "name": "CodeRabbit",
+                            "app": {"slug": "coderabbitai"},
+                            "status": "in_progress",
+                            "conclusion": None,
+                        }
+                    ],
+                },
+            ],
+            graphql_rem=500,
+        )
+        mp_code, mp_payload = pr_wait.watch_pr(
+            client=mp_client,
+            repo="ChrisTitusTech/titstack",
+            number=8,
+            expected_sha="806e241",
+            interval=30,
+            timeout=50,
+            stall_timeout=300,
+            once=False,
+            require_coderabbit=True,
+            sleep_fn=mp_sleep,
+            monotonic_fn=lambda: mp_now[0],
+        )
+        self.assertEqual(mp_code, 1)
+        self.assertEqual(mp_payload["reason"], "timeout")
+        self.assertIn("CodeRabbit", mp_payload.get("pendingGates", []))
+
     def test_watch_recovers_from_transient_error_and_reaches_ready(self):
         now = [0.0]
 
@@ -568,7 +770,13 @@ class PrWaitTests(unittest.TestCase):
                 {
                     "pr": base_pr(),
                     "check_runs": [
-                        {"id": 1, "name": "CodeRabbit", "status": "in_progress", "conclusion": None}
+                        {
+                            "id": 1,
+                            "name": "CodeRabbit",
+                            "app": {"slug": "coderabbitai"},
+                            "status": "in_progress",
+                            "conclusion": None,
+                        }
                     ],
                 },
                 {"pr": base_pr(), "check_runs": success_runs()},

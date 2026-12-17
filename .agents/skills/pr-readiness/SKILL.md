@@ -139,11 +139,17 @@ remove the PR from any merge queue if queued, convert it to draft
 stop and report before continuing because a `WIP:` title alone does not block
 auto-merge), and prefix the title with `WIP:` if not already prefixed before
 investigating, editing, running local review, or polling hosted checks. Keep
-draft + `WIP:` while iterating or handing back unresolved; once resolved,
-validated, and pushed, remove the `WIP:` prefix and run `gh pr ready <pr>` only
-if this guard converted it to draft (preserve user-requested drafts). When
-remote writes are not authorized, report that the open PR should be converted
-to draft with auto-merge disabled manually before iterating.
+draft + `WIP:` while iterating or handing back unresolved. Before releasing
+draft + `WIP:` after fixes are validated and pushed, re-check live PR
+comments/reviews to confirm no newer objection arrived since the guard ran:
+remove `WIP:` and run `gh pr ready <pr>` only when this guard created the
+draft, no newer objection exists, and the user confirmed readiness (or
+re-authorized marking it ready after the pushback). When draft origin is
+unknown (for example after interruption or handoff), a user requested draft
+state, or a newer objection exists, keep draft state and ask an authorized
+operator to confirm release. When remote writes are not authorized, report that
+the open PR should be converted to draft with auto-merge disabled manually
+before iterating.
 
 1. **Local loop first (must finish clean before submitting):** Inspect the
    selected scope (including any untracked files to be included) for secrets,
@@ -254,8 +260,16 @@ to draft with auto-merge disabled manually before iterating.
      (when no repository policy or human reviewer requires the change), do not
      change correct code; when authorized for remote thread actions, reply
      concisely on the thread explaining why it does not apply or is deferred
-     and resolve the thread (otherwise leave the thread unedited and report it
-     as a blocker if required conversations must be resolved).
+     and resolve the thread (for a body-only review finding with no thread,
+     post a brief PR comment recording the rationale and review ID; if the
+     review is dismissible (such as `CHANGES_REQUESTED`) and you are authorized
+     and permitted by repository write/maintain/admin roles, dismiss it so
+     `review_body_findings` clears, or report it for a maintainer to dismiss;
+     if the review is a non-dismissible `COMMENTED` review and no superseding
+     `APPROVED` review is expected, do not call `/dismissals`, verify all
+     remaining gates directly, and record the verified false-positive review ID
+     in the final report). Otherwise leave the thread unedited and report it
+     as a blocker if required conversations must be resolved.
    - Return to step 3 until clean (cap at 10 hosted rounds; stop early and
      escalate on repeating/oscillating findings or human-only blockers such as
      `CHANGES_REQUESTED` needing human re-review).
