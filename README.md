@@ -10,7 +10,7 @@ Portable **Antigravity** and **Codex** configuration, command rules, profiles, a
 
 **Review defaults first:** On a fresh install, titstack initializes opinionated allow-all defaults:
 
-- **Antigravity:** [antigravity-home/settings.json](antigravity-home/settings.json) sets `Gemini 4 Neon (Medium)`, `agentMode: "accept-edits"`, `toolPermission: "always-proceed"`, `allowNonWorkspaceAccess: true`, `enableTerminalSandbox: false`, wildcard allow rules with destructive-command deny guards, and trusts Git repositories under `~/github`. [antigravity-home/config.json](antigravity-home/config.json) sets Antigravity App to the **Turbo** preset (`AGENT_PERMISSION_PRESET_TURBO`).
+- **Antigravity:** [antigravity-home/settings.json](antigravity-home/settings.json) sets `Gemini 4 Neon (Medium)`, `agentMode: "accept-edits"`, `toolPermission: "always-proceed"`, `allowNonWorkspaceAccess: true`, `enableTerminalSandbox: false`, wildcard allow rules with destructive-command deny guards, and trusts Git repositories under `~/github`. [antigravity-home/config.json](antigravity-home/config.json) sets Antigravity App to the **Turbo** preset (`AGENT_PERMISSION_PRESET_TURBO`). [antigravity-home/plugins.txt](antigravity-home/plugins.txt) lists default Git-hosted Antigravity plugins (starting with `usage-monitor`) cloned into `~/.gemini/config/plugins/` when absent.
 - **Codex:** [codex-home/config.toml](codex-home/config.toml) sets `gpt-6-astra`, `approval_policy = "never"`, `sandbox_mode = "danger-full-access"`, and trusts Git repositories under `~/github`.
 - **Shared global instructions:** [codex-home/AGENTS.md](codex-home/AGENTS.md).
 
@@ -51,6 +51,7 @@ Restart Antigravity and/or Codex after installation.
 | --- | --- |
 | `~/.gemini/AGENTS.md` | Symlinked to [codex-home/AGENTS.md](codex-home/AGENTS.md) |
 | `~/.gemini/config/skills/<skill>` | Symlinked to `.agents/skills/<skill>` (Antigravity App, CLI, and IDE) |
+| `~/.gemini/config/plugins/<plugin>` | Cloned from [antigravity-home/plugins.txt](antigravity-home/plugins.txt) (e.g. `usage-monitor`) **only if absent**; existing plugin directories stay untouched |
 | `~/.gemini/antigravity-cli/settings.json` | Created from [antigravity-home/settings.json](antigravity-home/settings.json) + `~/github` `trustedWorkspaces` **only if absent**; existing file stays untouched |
 | `~/.gemini/config/config.json` | Created from [antigravity-home/config.json](antigravity-home/config.json) (Turbo preset) **only if absent**; existing file stays untouched |
 | `~/.codex/AGENTS.md`, `~/.codex/rules`, `~/.codex/*.config.toml` | Symlinked to `codex-home/` |

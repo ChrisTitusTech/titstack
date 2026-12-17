@@ -124,6 +124,7 @@ $requiredFiles = @(
     'SPEC.md'
     'TASKS.md'
     'antigravity-home/config.json'
+    'antigravity-home/plugins.txt'
     'antigravity-home/settings.json'
     'codex-plugins.txt'
     'codex-home/AGENTS.md'
@@ -174,6 +175,27 @@ if (Test-Path -LiteralPath $pluginsPath -PathType Leaf) {
     $duplicates = @($pluginLines | Group-Object -CaseSensitive | Where-Object { $_.Count -gt 1 })
     if ($duplicates.Count -gt 0) {
         Add-ValidationError 'codex-plugins.txt contains duplicate plugins'
+    }
+}
+
+$agyPluginsPath = Join-Path $repoRoot 'antigravity-home/plugins.txt'
+if (Test-Path -LiteralPath $agyPluginsPath -PathType Leaf) {
+    $agyPluginLines = @(Get-Content -LiteralPath $agyPluginsPath)
+    $agyEntryPattern = '^([a-z0-9][a-z0-9-]*) (https://\S+)$'
+    $invalidAgyLines = @($agyPluginLines | Where-Object { $_ -cnotmatch $agyEntryPattern })
+    if ($invalidAgyLines.Count -gt 0) {
+        Add-ValidationError 'antigravity-home/plugins.txt contains an invalid plugin entry'
+    }
+
+    $validAgyLines = @($agyPluginLines | Where-Object { $_ -cmatch $agyEntryPattern })
+    if ($validAgyLines.Count -eq 0) {
+        Add-ValidationError 'antigravity-home/plugins.txt contains no plugins'
+    }
+
+    $agyPluginNames = @($validAgyLines | ForEach-Object { ($_ -split ' ', 2)[0] })
+    $duplicateAgyNames = @($agyPluginNames | Group-Object -CaseSensitive | Where-Object { $_.Count -gt 1 })
+    if ($duplicateAgyNames.Count -gt 0) {
+        Add-ValidationError 'antigravity-home/plugins.txt contains duplicate plugin names'
     }
 }
 

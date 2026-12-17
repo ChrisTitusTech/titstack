@@ -15,6 +15,7 @@ $previousCodexHome = [Environment]::GetEnvironmentVariable('CODEX_HOME', 'Proces
 $previousGeminiHome = [Environment]::GetEnvironmentVariable('GEMINI_HOME', 'Process')
 $previousAgentsHome = [Environment]::GetEnvironmentVariable('AGENTS_HOME', 'Process')
 $previousPluginTestLog = [Environment]::GetEnvironmentVariable('CODEX_PLUGIN_TEST_LOG', 'Process')
+$previousGitTestLog = [Environment]::GetEnvironmentVariable('AGY_GIT_TEST_LOG', 'Process')
 $previousUserProfile = [Environment]::GetEnvironmentVariable('USERPROFILE', 'Process')
 
 function Assert-Condition {
@@ -54,9 +55,23 @@ function Assert-Link {
 }
 
 try {
+    function global:git {
+        if ($env:AGY_GIT_TEST_LOG) {
+            Add-Content -LiteralPath $env:AGY_GIT_TEST_LOG -Value ($args -join ' ')
+        }
+        if ($args.Count -ge 2 -and $args[0] -eq 'clone') {
+            $target = [string] $args[$args.Count - 1]
+            New-Item -ItemType Directory -Path $target -Force | Out-Null
+            Set-Content -LiteralPath (Join-Path $target 'plugin.json') -Value "{`"name`":`"$(Split-Path -Leaf $target)`"}"
+        }
+        $global:LASTEXITCODE = 0
+    }
+
     New-Item -ItemType Directory -Path $testCodexHome -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $testGeminiHome 'antigravity-cli') -Force | Out-Null
-    New-Item -ItemType Directory -Path (Join-Path $testGeminiHome 'config') -Force | Out-Null
+    $existingPluginDir = Join-Path (Join-Path (Join-Path $testGeminiHome 'config') 'plugins') 'usage-monitor'
+    New-Item -ItemType Directory -Path $existingPluginDir -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $existingPluginDir 'marker.txt') -Value 'existing plugin marker'
     New-Item -ItemType Directory -Path (Join-Path $testGitHubRepo '.git') -Force | Out-Null
     Set-Content -LiteralPath (Join-Path $testCodexHome 'AGENTS.md') -Value 'original global instructions'
     Set-Content -LiteralPath (Join-Path $testGeminiHome 'AGENTS.md') -Value 'original gemini instructions'
@@ -113,11 +128,18 @@ fast_mode = true
 '@
     $originalConfigHash = (Get-FileHash -LiteralPath (Join-Path $testCodexHome 'config.toml')).Hash
 
+    $existingGitLog = Join-Path $taskTestRoot 'existing-git-calls.log'
+    $env:AGY_GIT_TEST_LOG = $existingGitLog
     $env:USERPROFILE = $testUserHome
     $env:CODEX_HOME = $testCodexHome
     $env:GEMINI_HOME = $testGeminiHome
     $env:AGENTS_HOME = $testAgentsHome
     & (Join-Path $repoRoot 'scripts/install.ps1') | Out-Null
+    Assert-Condition (-not (Test-Path -LiteralPath $existingGitLog)) 'Installation cloned over an existing Antigravity plugin'
+    Assert-Condition (
+        (Get-Content -LiteralPath (Join-Path $existingPluginDir 'marker.txt') -Raw).Trim() -eq 'existing plugin marker'
+    ) 'Installation changed existing Antigravity plugin content'
+    Remove-Item Env:AGY_GIT_TEST_LOG -ErrorAction SilentlyContinue
 
     Assert-Link (Join-Path $testCodexHome 'AGENTS.md') (Join-Path $repoRoot 'codex-home/AGENTS.md')
     Assert-Link (Join-Path $testGeminiHome 'AGENTS.md') (Join-Path $repoRoot 'codex-home/AGENTS.md')
@@ -202,10 +224,23 @@ fast_mode = true
         $global:LASTEXITCODE = 0
     }
 
+    $freshGitLog = Join-Path $taskTestRoot 'fresh-git-calls.log'
+    $env:AGY_GIT_TEST_LOG = $freshGitLog
     $env:CODEX_HOME = Join-Path $taskTestRoot 'plugin codex'
     $env:GEMINI_HOME = Join-Path $taskTestRoot 'plugin gemini'
     $env:AGENTS_HOME = Join-Path $taskTestRoot 'plugin agents'
     & (Join-Path $repoRoot 'scripts/install.ps1') -Plugins | Out-Null
+
+    $freshPluginsRoot = Join-Path (Join-Path $env:GEMINI_HOME 'config') 'plugins'
+    $freshPluginDir = Join-Path $freshPluginsRoot 'usage-monitor'
+    Assert-Condition (Test-Path -LiteralPath (Join-Path $freshPluginDir 'plugin.json') -PathType Leaf) 'Fresh Antigravity install did not clone usage-monitor plugin'
+    $actualGitCall = (Get-Content -LiteralPath $freshGitLog -Raw).Trim()
+    $expectedGitPrefix = "clone --filter=blob:none --single-branch https://github.com/yuhuan-dev/antigravity-usage-monitor.git $(Join-Path $freshPluginsRoot '.titstack-plugin-stage-')"
+    Assert-Condition (
+        $actualGitCall.StartsWith($expectedGitPrefix) -and $actualGitCall.EndsWith("$([System.IO.Path]::DirectorySeparatorChar)usage-monitor")
+    ) 'Installer did not clone usage-monitor with expected staged git arguments'
+    $leftoverStages = @(Get-ChildItem -LiteralPath $freshPluginsRoot -Directory -Force -Filter '.titstack-plugin-stage-*')
+    Assert-Condition ($leftoverStages.Count -eq 0) 'Installer left behind plugin staging directory'
 
     $freshConfigPath = Join-Path $env:CODEX_HOME 'config.toml'
     $freshContent = [System.IO.File]::ReadAllText($freshConfigPath)
@@ -232,7 +267,11 @@ fast_mode = true
     $freshHash = (Get-FileHash -LiteralPath $freshConfigPath).Hash
     $freshAgySettingsHash = (Get-FileHash -LiteralPath $freshAgySettingsPath).Hash
     $freshAgyConfigHash = (Get-FileHash -LiteralPath $freshAgyConfigPath).Hash
+    $repeatGitLog = Join-Path $taskTestRoot 'repeat-git-calls.log'
+    $env:AGY_GIT_TEST_LOG = $repeatGitLog
     & (Join-Path $repoRoot 'scripts/install.ps1') | Out-Null
+    Assert-Condition (-not (Test-Path -LiteralPath $repeatGitLog)) 'Repeat installation re-cloned existing Antigravity plugin'
+    Remove-Item Env:AGY_GIT_TEST_LOG -ErrorAction SilentlyContinue
     Assert-Condition ((Get-FileHash -LiteralPath $freshConfigPath).Hash -eq $freshHash) 'Repeat installation changed initialized config'
     Assert-Condition ((Get-FileHash -LiteralPath $freshAgySettingsPath).Hash -eq $freshAgySettingsHash) 'Repeat installation changed initialized Antigravity settings'
     Assert-Condition ((Get-FileHash -LiteralPath $freshAgyConfigPath).Hash -eq $freshAgyConfigHash) 'Repeat installation changed initialized Antigravity config'
@@ -258,6 +297,7 @@ fast_mode = true
     Assert-Link (Join-Path $agyOnlyGemini 'AGENTS.md') (Join-Path $repoRoot 'codex-home/AGENTS.md')
     Assert-Condition (Test-Path -LiteralPath (Join-Path (Join-Path $agyOnlyGemini 'antigravity-cli') 'settings.json') -PathType Leaf) '-Antigravity did not create settings.json'
     Assert-Condition (Test-Path -LiteralPath (Join-Path (Join-Path $agyOnlyGemini 'config') 'config.json') -PathType Leaf) '-Antigravity did not create config.json'
+    Assert-Condition (Test-Path -LiteralPath (Join-Path (Join-Path (Join-Path (Join-Path $agyOnlyGemini 'config') 'plugins') 'usage-monitor') 'plugin.json') -PathType Leaf) '-Antigravity did not clone usage-monitor plugin'
 
     $pluginsRejected = $false
     try {
@@ -282,7 +322,9 @@ fast_mode = true
     $dryRunGeminiHome = Join-Path $taskTestRoot 'dry run gemini'
     $dryRunAgentsHome = Join-Path $taskTestRoot 'dry run agents'
     $dryRunPluginLog = Join-Path $taskTestRoot 'dry-run-plugin-calls.log'
+    $dryRunGitLog = Join-Path $taskTestRoot 'dry-run-git-calls.log'
     $env:CODEX_PLUGIN_TEST_LOG = $dryRunPluginLog
+    $env:AGY_GIT_TEST_LOG = $dryRunGitLog
     $env:CODEX_HOME = $dryRunCodexHome
     $env:GEMINI_HOME = $dryRunGeminiHome
     $env:AGENTS_HOME = $dryRunAgentsHome
@@ -291,6 +333,8 @@ fast_mode = true
     Assert-Condition (-not (Test-Path -LiteralPath $dryRunGeminiHome)) 'Dry-run created GEMINI_HOME'
     Assert-Condition (-not (Test-Path -LiteralPath $dryRunAgentsHome)) 'Dry-run created AGENTS_HOME'
     Assert-Condition (-not (Test-Path -LiteralPath $dryRunPluginLog)) 'Dry-run invoked Codex plugin installation'
+    Assert-Condition (-not (Test-Path -LiteralPath $dryRunGitLog)) 'Dry-run invoked git for Antigravity plugin installation'
+    Remove-Item Env:AGY_GIT_TEST_LOG -ErrorAction SilentlyContinue
 
     foreach ($kind in @('directory', 'dangling')) {
         $invalidHome = Join-Path $taskTestRoot "invalid $kind"
@@ -344,6 +388,34 @@ fast_mode = true
         ) 'Invalid Antigravity settings target changed instructions'
     }
 
+    foreach ($pluginKind in @('file', 'dangling')) {
+        $invalidPluginGemini = Join-Path $taskTestRoot "invalid plugin $pluginKind"
+        $invalidPluginsDir = Join-Path (Join-Path $invalidPluginGemini 'config') 'plugins'
+        New-Item -ItemType Directory -Path $invalidPluginsDir -Force | Out-Null
+        $pluginInstructionsPath = Join-Path $invalidPluginGemini 'AGENTS.md'
+        Set-Content -LiteralPath $pluginInstructionsPath -Value 'keep gemini instructions'
+        $invalidPluginTarget = Join-Path $invalidPluginsDir 'usage-monitor'
+        if ($pluginKind -eq 'file') {
+            Set-Content -LiteralPath $invalidPluginTarget -Value 'not a directory'
+        }
+        else {
+            New-Item -ItemType SymbolicLink -Path $invalidPluginTarget -Target (Join-Path $invalidPluginGemini 'missing-plugin') | Out-Null
+        }
+        $env:GEMINI_HOME = $invalidPluginGemini
+        $pluginRejected = $false
+        try {
+            & (Join-Path $repoRoot 'scripts/install.ps1') -Antigravity | Out-Null
+        }
+        catch {
+            $pluginRejected = $_.Exception.Message -like '*Antigravity plugin target must be a directory or a link to one*'
+        }
+        Assert-Condition $pluginRejected "Installer did not reject $pluginKind Antigravity plugin target"
+        Assert-Condition (
+            (Get-Content -LiteralPath $pluginInstructionsPath -Raw).Trim() -eq 'keep gemini instructions' -and
+            (Get-Item -LiteralPath $pluginInstructionsPath).LinkType -ne 'SymbolicLink'
+        ) 'Invalid Antigravity plugin target changed instructions'
+    }
+
     Write-Output 'installer integration test passed'
 }
 finally {
@@ -375,6 +447,13 @@ finally {
         $env:CODEX_PLUGIN_TEST_LOG = $previousPluginTestLog
     }
 
+    if ($null -eq $previousGitTestLog) {
+        Remove-Item Env:AGY_GIT_TEST_LOG -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:AGY_GIT_TEST_LOG = $previousGitTestLog
+    }
+
     if ($null -eq $previousUserProfile) {
         Remove-Item Env:USERPROFILE -ErrorAction SilentlyContinue
     }
@@ -383,6 +462,7 @@ finally {
     }
 
     Remove-Item Function:\codex -ErrorAction SilentlyContinue
+    Remove-Item Function:\git -ErrorAction SilentlyContinue
 
     $tempRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::GetTempPath())
     $normalizedTestRoot = [System.IO.Path]::GetFullPath($taskTestRoot)

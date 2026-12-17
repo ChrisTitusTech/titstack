@@ -49,12 +49,14 @@ timestamp="$(date +%Y%m%d-%H%M%S)"
 codex_backup_root="$codex_home/backups/titstack-$timestamp-$$"
 gemini_backup_root="$gemini_home/backups/titstack-$timestamp-$$"
 plugin_manifest="$repo_root/codex-plugins.txt"
+agy_plugins_manifest="$repo_root/antigravity-home/plugins.txt"
 codex_config_source="$repo_root/codex-home/config.toml"
 agy_settings_source="$repo_root/antigravity-home/settings.json"
 agy_config_source="$repo_root/antigravity-home/config.json"
 github_root="$HOME/github"
 rendered_codex_config=""
 rendered_agy_settings=""
+agy_plugin_staging_dir=""
 
 if "$install_plugins"; then
   if [[ ! -f "$plugin_manifest" ]]; then
@@ -83,6 +85,9 @@ cleanup() {
   fi
   if [[ -n "$rendered_agy_settings" && -f "$rendered_agy_settings" ]]; then
     rm -f -- "$rendered_agy_settings"
+  fi
+  if [[ -n "$agy_plugin_staging_dir" && -d "$agy_plugin_staging_dir" ]]; then
+    rm -rf -- "$agy_plugin_staging_dir"
   fi
 }
 trap cleanup EXIT
@@ -375,12 +380,58 @@ install_recommended_plugins() {
   done <"$plugin_manifest"
 }
 
+install_antigravity_plugins() {
+  local i
+  local plugin_name
+  local plugin_url
+  local plugins_root="$gemini_home/config/plugins"
+  local plugin_target
+  local staged_target
+
+  for ((i = 0; i < ${#agy_plugin_names[@]}; i++)); do
+    plugin_name="${agy_plugin_names[$i]}"
+    plugin_url="${agy_plugin_urls[$i]}"
+    plugin_target="$plugins_root/$plugin_name"
+
+    if [[ -d "$plugin_target" ]]; then
+      printf 'preserved existing plugin: %s\n' "$plugin_target"
+      continue
+    fi
+
+    ensure_parent "$plugin_target"
+    if "$dry_run"; then
+      run git clone --filter=blob:none --single-branch "$plugin_url" "$plugin_target"
+    else
+      agy_plugin_staging_dir="$(mktemp -d "$plugins_root/.titstack-plugin-stage.XXXXXX")"
+      staged_target="$agy_plugin_staging_dir/$plugin_name"
+      git clone --filter=blob:none --single-branch "$plugin_url" "$staged_target"
+      if [[ -d "$plugin_target" ]]; then
+        rm -rf -- "$agy_plugin_staging_dir"
+        agy_plugin_staging_dir=""
+        printf 'preserved existing plugin: %s\n' "$plugin_target"
+        continue
+      fi
+      if [[ -e "$plugin_target" || -L "$plugin_target" ]]; then
+        printf 'error: Antigravity plugin target must be a directory or a link to one: %s\n' "$plugin_target" >&2
+        exit 1
+      fi
+      mv "$staged_target" "$plugin_target"
+      rm -rf -- "$agy_plugin_staging_dir"
+      agy_plugin_staging_dir=""
+    fi
+    printf 'installed plugin: %s\n' "$plugin_target"
+  done
+}
+
 # Validate or render all managed config targets before changing any files.
 codex_config_target="$codex_home/config.toml"
 agy_settings_target="$gemini_home/antigravity-cli/settings.json"
 agy_config_target="$gemini_home/config/config.json"
 need_codex_render=false
 need_agy_render=false
+need_agy_plugin_clone=false
+agy_plugin_names=()
+agy_plugin_urls=()
 
 if "$install_codex"; then
   validate_existing_file_target "$codex_config_target" "config.toml"
@@ -397,6 +448,36 @@ if "$install_antigravity"; then
   fi
   if [[ ! -f "$agy_config_source" ]]; then
     printf 'error: managed source does not exist: %s\n' "$agy_config_source" >&2
+    exit 1
+  fi
+  if [[ ! -f "$agy_plugins_manifest" ]]; then
+    printf 'error: Antigravity plugin manifest does not exist: %s\n' "$agy_plugins_manifest" >&2
+    exit 1
+  fi
+  while IFS= read -r plugin_line || [[ -n "$plugin_line" ]]; do
+    [[ -n "$plugin_line" ]] || continue
+    plugin_name=""
+    plugin_url=""
+    plugin_extra=""
+    IFS=' ' read -r plugin_name plugin_url plugin_extra <<<"$plugin_line"
+    if [[ -n "$plugin_extra" || ! "$plugin_name" =~ ^[a-z0-9][a-z0-9-]*$ || ! "$plugin_url" =~ ^https://[^[:space:]]+$ ]]; then
+      printf 'error: invalid Antigravity plugin entry: %s\n' "$plugin_line" >&2
+      exit 1
+    fi
+    plugin_target="$gemini_home/config/plugins/$plugin_name"
+    if [[ -e "$plugin_target" || -L "$plugin_target" ]]; then
+      if [[ ! -d "$plugin_target" ]]; then
+        printf 'error: Antigravity plugin target must be a directory or a link to one: %s\n' "$plugin_target" >&2
+        exit 1
+      fi
+    else
+      need_agy_plugin_clone=true
+    fi
+    agy_plugin_names+=("$plugin_name")
+    agy_plugin_urls+=("$plugin_url")
+  done <"$agy_plugins_manifest"
+  if "$need_agy_plugin_clone" && ! "$dry_run" && ! command -v git >/dev/null 2>&1; then
+    printf 'error: git is required to install Antigravity plugins\n' >&2
     exit 1
   fi
 fi
@@ -433,6 +514,8 @@ if "$install_antigravity"; then
     [[ -d "$skill_dir" ]] || continue
     link_managed_path "$skill_dir" "$gemini_home/config/skills/$(basename "$skill_dir")"
   done
+
+  install_antigravity_plugins
 fi
 
 for skill_dir in "$repo_root"/.agents/skills/*; do

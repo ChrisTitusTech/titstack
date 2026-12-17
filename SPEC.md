@@ -15,7 +15,8 @@ wants the same safe Codex baseline in multiple repositories.
 ## Required behavior
 
 - Install global agent instructions, Antigravity defaults (`Gemini 4 Neon
-  (Medium)` and Turbo/allow-all access), Codex configuration, rules,
+  (Medium)`, Turbo/allow-all access, and default Antigravity plugins listed in
+  `antigravity-home/plugins.txt` when absent), Codex configuration, rules,
   local-model profiles, and reusable skills from this repository, with optional
   single-tool targeting (`--antigravity` / `--codex`, `-Antigravity` /
   `-Codex`).
@@ -30,8 +31,9 @@ wants the same safe Codex baseline in multiple repositories.
   changing managed files.
 - Preview installation without changing the target system.
 - Preserve existing managed targets in timestamped backups before replacement.
-- Leave credentials, sessions, history, caches, plugin state, and runtime
-  databases untouched unless plugin installation is explicitly requested.
+- Leave credentials, sessions, history, caches, existing plugin installations,
+  and runtime databases untouched; Codex plugins are installed only when
+  explicitly requested via `--plugins` / `-Plugins`.
 - Support repeated installation without replacing already-correct links.
 - Provide project-planning templates and separate planning from pull-request
   readiness.
@@ -50,7 +52,9 @@ wants the same safe Codex baseline in multiple repositories.
 ## Architecture
 
 - `antigravity-home/` contains portable defaults installed into `GEMINI_HOME`
-  (`antigravity-cli/settings.json` and `config/config.json`) only when absent.
+  (`antigravity-cli/settings.json` and `config/config.json`) only when absent,
+  plus `plugins.txt` listing default Git-hosted Antigravity plugins cloned into
+  `GEMINI_HOME/config/plugins/` only when absent.
 - `codex-home/` contains portable files installed into `CODEX_HOME` and shared
   global instructions linked to both `CODEX_HOME/AGENTS.md` and
   `GEMINI_HOME/AGENTS.md`.
@@ -89,7 +93,7 @@ wants the same safe Codex baseline in multiple repositories.
 
 - Mirroring the complete Codex home directory.
 - Managing credentials, plugin caches or authentication, sessions, or caches.
-- Installing plugins without an explicit opt-in.
+- Installing Codex plugins without an explicit opt-in.
 - Replacing project-specific `AGENTS.md` or requirements.
 - Installing Codex, Claude Code, third-party review CLIs, or local model
   servers.

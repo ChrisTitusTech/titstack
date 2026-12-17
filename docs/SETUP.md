@@ -60,7 +60,7 @@ not changed by default.
 
 The installer manages:
 
-- `antigravity-home/` defaults into `~/.gemini/antigravity-cli/settings.json` and `~/.gemini/config/config.json` (when absent), plus `~/.gemini/AGENTS.md` and `~/.gemini/config/skills/`
+- `antigravity-home/` defaults into `~/.gemini/antigravity-cli/settings.json` and `~/.gemini/config/config.json` (when absent), default Git-hosted plugins from `antigravity-home/plugins.txt` (including `usage-monitor`) into `~/.gemini/config/plugins/` (when absent), plus `~/.gemini/AGENTS.md` and `~/.gemini/config/skills/`
 - `codex-home/` configuration and rules in `~/.codex/`
 - `.agents/skills/` into `~/.agents/skills/`
 
