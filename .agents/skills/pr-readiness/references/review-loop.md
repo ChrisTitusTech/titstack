@@ -102,10 +102,11 @@ review loop):
   is non-empty (for an already committed branch with nothing staged, skip the
   commit).
 - Before pushing, compare the complete branch against its target
-  (`git log -p <target>..HEAD` and `git diff <target>...HEAD`) to verify there are
-  no secrets, credentials, debug leftovers, or commits outside the task; if any
-  are present, do not push (remove secrets/debug leftovers, move task commits to
-  a clean branch, or stop and report them).
+  (`git log -p --cc <target>..HEAD` and `git diff <target>...HEAD`) to verify
+  there are no secrets, credentials, debug leftovers, or commits outside the
+  task; if any are present or full outgoing-commit coverage cannot be
+  established, do not push (remove secrets/debug leftovers, move task commits to
+  a clean branch, or stop and report the blocker).
 - Push to that feature branch and create a ready-for-review PR (if none exists
   for the branch) populated with the required PR evidence from `SKILL.md`, or
   update the existing PR.
@@ -186,16 +187,25 @@ on the latest SHA:
    the merged changes are committed (with any preserved unrelated dirty files
    excluded), rerun local validation and local review using
    `--base <remote>/<target-branch>` (adding `--committed` with CodeRabbit CLI
-   if unrelated dirty tracked files remain in the worktree) until clean, then
-   push (when authorized).
+   if unrelated dirty tracked files remain in the worktree) until clean. Before
+   pushing, inspect all outgoing commit contents (`git log -p --cc @{u}..HEAD`
+   and `git diff <remote>/<target-branch>...HEAD`; if no upstream is configured,
+   use `<remote>/<target-branch>..HEAD`) to verify no secrets, credentials,
+   debug leftovers, or unrelated changes are being published; stop if any are
+   found or coverage cannot be established. Then push (when authorized).
 2. **Inspect threads, `UNSTABLE` checks, & CI failures:** Read the referenced
    files locally and independently verify whether each issue (including any
    failing non-required check causing `UNSTABLE`) is a real defect.
 3. **Batch actionable defects per round:** Apply minimal safe fixes for **all**
    verified actionable findings from the current hosted round in one batch,
-   rerun local validation and local review on the fix batch until clean, then
-   commit once and push once (when authorized; do not push one commit per
-   finding). Let hosted CodeRabbit auto-resolve fixed threads on the next push
+   rerun local validation and local review on the fix batch until clean, stage
+   task-owned fixes, inspect `git diff --cached`, and commit once. Before
+   pushing, inspect all outgoing commit contents (`git log -p --cc @{u}..HEAD`
+   and `git diff <target>...HEAD`; if no upstream is configured, use
+   `<target>..HEAD`) to verify no secrets, credentials, debug leftovers, or
+   unrelated changes are being published; stop if any are found or coverage
+   cannot be established. Then push once (when authorized; do not push one
+   commit per finding). Let hosted CodeRabbit auto-resolve fixed threads on the next push
    (do not spam per-issue replies). Update the PR description if fixes materially
    changed the approach, validation checks, or known limitations.
 4. **Already-fixed or outdated unresolved threads:** If a thread (including one

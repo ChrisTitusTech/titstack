@@ -160,11 +160,12 @@ report next actions.
    credentials, debug leftovers, or unrelated changes are staged, and commit
    only when `git diff --cached` is non-empty (skip committing on an already
    committed branch with nothing staged). Before pushing, inspect the full
-   branch against its target (`git log -p <target>..HEAD` and
+   branch against its target (`git log -p --cc <target>..HEAD` and
    `git diff <target>...HEAD`) to verify there are no secrets, credentials,
-   debug leftovers, or commits outside the task; if any are present, do not push
-   (remove secrets/debug leftovers, move task commits to a clean branch, or stop
-   and report them). Then push and create or update a ready-for-review pull
+   debug leftovers, or commits outside the task; if any are present or full
+   outgoing-commit coverage cannot be established, do not push (remove
+   secrets/debug leftovers, move task commits to a clean branch, or stop and
+   report the blocker). Then push and create or update a ready-for-review pull
    request populated with the required PR evidence.
 3. **Wait for hosted CI and hosted review:** Wait on the exact pushed `HEAD` SHA
    for required CI checks, GitHub mergeability state, and hosted CodeRabbit
@@ -189,11 +190,17 @@ report next actions.
      published PR branch unless explicitly authorized), rerun local validation
      and local review using `--base <remote>/<target-branch>` (adding
      `--committed` with CodeRabbit CLI if unrelated dirty tracked files remain
-     in the worktree) until clean, and push (when authorized).
+     in the worktree) until clean, inspect all outgoing commit contents
+     (`git log -p --cc @{u}..HEAD` and `git diff <remote>/<target-branch>...HEAD`,
+     stopping if secrets, debug leftovers, unrelated changes, or incomplete
+     coverage occur), and push (when authorized).
    - Batch all verified actionable fixes from the current hosted round together
      (including any failing non-required check causing `UNSTABLE` that reflects
-     a PR regression), rerun local validation and local review until clean, then
-     commit once and push once (when authorized). Let CodeRabbit auto-resolve
+     a PR regression), rerun local validation and local review until clean,
+     stage task-owned fixes, inspect `git diff --cached`, commit once, inspect
+     all outgoing commit contents (`git log -p --cc @{u}..HEAD` and
+     `git diff <target>...HEAD`, stopping if secrets, debug leftovers, unrelated
+     changes, or incomplete coverage occur), and push once (when authorized). Let CodeRabbit auto-resolve
      fixed threads on the next push. Update the PR description if fixes
      materially change the approach, checks, or limitations.
    - For already-fixed or outdated threads that remain `isResolved == false`
