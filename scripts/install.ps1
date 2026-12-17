@@ -405,9 +405,17 @@ function Install-AntigravityPlugins {
             New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
             $installed = $false
             try {
-                $global:LASTEXITCODE = 0
-                & git clone --filter=blob:none --single-branch $entry.Url $stagedTarget
-                if ($LASTEXITCODE -ne 0) {
+                $previousErrorAction = $ErrorActionPreference
+                $ErrorActionPreference = 'Continue'
+                try {
+                    $global:LASTEXITCODE = 0
+                    & git clone --filter=blob:none --single-branch $entry.Url $stagedTarget
+                    $cloneExitCode = $LASTEXITCODE
+                }
+                finally {
+                    $ErrorActionPreference = $previousErrorAction
+                }
+                if ($cloneExitCode -ne 0) {
                     throw "Failed to install Antigravity plugin: $($entry.Name)"
                 }
                 if (Test-PluginDirectory -Path $pluginTarget) {
