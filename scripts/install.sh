@@ -63,6 +63,7 @@ agy_plugin_lock_path=""
 agy_cli_installer_script=""
 agy_app_staging_dir=""
 agy_app_mount_dir=""
+agy_desktop_tmp_file=""
 
 if "$install_plugins"; then
   if [[ ! -f "$plugin_manifest" ]]; then
@@ -115,6 +116,9 @@ cleanup() {
   fi
   if [[ -z "$agy_app_mount_dir" && -n "$agy_app_staging_dir" && -d "$agy_app_staging_dir" ]]; then
     rm -rf -- "$agy_app_staging_dir"
+  fi
+  if [[ -n "$agy_desktop_tmp_file" && -f "$agy_desktop_tmp_file" ]]; then
+    rm -f -- "$agy_desktop_tmp_file"
   fi
   release_plugin_lock
 }
@@ -1068,6 +1072,200 @@ install_antigravity_app() {
   fi
 }
 
+has_antigravity_plugin() {
+  local target_name="$1"
+  local i
+
+  for ((i = 0; i < ${#agy_plugin_names[@]}; i++)); do
+    if [[ "${agy_plugin_names[$i]}" == "$target_name" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+extract_desktop_exec_bin() {
+  local cmd="$1"
+  local token=""
+  local rest="$cmd"
+  local saw_env=false
+  local skip_next=false
+
+  while [[ -n "$rest" ]]; do
+    rest="${rest#"${rest%%[![:space:]]*}"}"
+    [[ -n "$rest" ]] || break
+    if [[ "$rest" == \"* ]]; then
+      rest="${rest#\"}"
+      token="${rest%%\"*}"
+      rest="${rest#*"$token"\"}"
+    elif [[ "$rest" == \'* ]]; then
+      rest="${rest#\'}"
+      token="${rest%%\'*}"
+      rest="${rest#*"$token"\'}"
+    else
+      token="${rest%%[[:space:]]*}"
+      rest="${rest#"$token"}"
+    fi
+    if "$skip_next"; then
+      skip_next=false
+      continue
+    fi
+    if ! "$saw_env" && { [[ "$token" == "env" || "$token" == */env ]]; }; then
+      saw_env=true
+      continue
+    fi
+    if "$saw_env"; then
+      if [[ "$token" == "-u" || "$token" == "--unset" || "$token" == "-C" || "$token" == "--chdir" ]]; then
+        skip_next=true
+        continue
+      fi
+      if [[ "$token" == "--" ]]; then
+        saw_env=false
+        continue
+      fi
+      if [[ "$token" == -* || "$token" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+        continue
+      fi
+    fi
+    [[ "$token" != -* ]] || return 1
+    printf '%s\n' "$token"
+    return 0
+  done
+  return 1
+}
+
+patch_desktop_exec_for_cdp() {
+  local desktop_file="$1"
+  local line
+  local trimmed
+  local prefix
+  local body
+  local before
+  local after
+  local exec_bin=""
+  local changed=false
+  local output_lines=()
+
+  [[ -f "$desktop_file" && ! -L "$desktop_file" ]] || return 0
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^([[:space:]]*Exec[[:space:]]*=)(.*)$ ]]; then
+      prefix="${BASH_REMATCH[1]}"
+      body="${BASH_REMATCH[2]}"
+      trimmed="${body#"${body%%[![:space:]]*}"}"
+      trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+      exec_bin="$(extract_desktop_exec_bin "$trimmed" || true)"
+      if [[ -n "$trimmed" ]] &&
+        [[ ! "$trimmed" =~ antigravity-ide ]] &&
+        { [[ -z "$exec_bin" ]] || ! is_antigravity_ide_binary "$exec_bin"; } &&
+        [[ ! "$trimmed" =~ (^|[[:space:]])--remote-debugging-port(=|[[:space:]]|$) ]]; then
+        if [[ "$trimmed" =~ ^(.*[^[:space:]])[[:space:]]+(--([[:space:]].*)?)$ ]]; then
+          before="${BASH_REMATCH[1]}"
+          after="${BASH_REMATCH[2]}"
+          line="${prefix}${before} --remote-debugging-port=0 ${after}"
+        elif [[ "$trimmed" =~ ^(.*[^[:space:]])[[:space:]]+(%[fFuUdDnNickvm]([[:space:]]+%[fFuUdDnNickvm])*)$ ]]; then
+          before="${BASH_REMATCH[1]}"
+          after="${BASH_REMATCH[2]}"
+          line="${prefix}${before} --remote-debugging-port=0 ${after}"
+        else
+          line="${prefix}${trimmed} --remote-debugging-port=0"
+        fi
+        changed=true
+      fi
+    fi
+    output_lines+=("$line")
+  done <"$desktop_file"
+
+  if ! "$changed"; then
+    return 0
+  fi
+
+  if "$dry_run"; then
+    printf '+ add --remote-debugging-port=0 to %q\n' "$desktop_file"
+    printf 'would configure: Antigravity desktop launcher (%s)\n' "$desktop_file"
+    return 0
+  fi
+
+  agy_desktop_tmp_file="$(mktemp "$(dirname "$desktop_file")/.titstack-desktop.XXXXXX")"
+  if ! cp -p -- "$desktop_file" "$agy_desktop_tmp_file" ||
+    ! chmod u+w -- "$agy_desktop_tmp_file" ||
+    ! printf '%s\n' "${output_lines[@]}" >"$agy_desktop_tmp_file" ||
+    ! mv -f -- "$agy_desktop_tmp_file" "$desktop_file"; then
+    rm -f -- "$agy_desktop_tmp_file"
+    agy_desktop_tmp_file=""
+    printf 'error: failed to update desktop entry %s\n' "$desktop_file" >&2
+    exit 1
+  fi
+  agy_desktop_tmp_file=""
+  printf 'configured: Antigravity desktop launcher (%s)\n' "$desktop_file"
+}
+
+configure_antigravity_desktop_cdp() {
+  local apps_dirs=()
+  local xdg_data_home=""
+  local xdg_apps_dir=""
+  local default_apps_dir="${HOME%/}/.local/share/applications"
+  local apps_dir
+  local desktop_name
+
+  [[ "$(uname -s)" == "Linux" ]] || return 0
+  has_antigravity_plugin "usage-monitor" || return 0
+
+  if [[ "${XDG_DATA_HOME:-}" == /* ]]; then
+    xdg_data_home="${XDG_DATA_HOME%/}"
+    xdg_apps_dir="${xdg_data_home}/applications"
+    apps_dirs+=("$xdg_apps_dir")
+  fi
+  if [[ "$xdg_apps_dir" != "$default_apps_dir" ]]; then
+    apps_dirs+=("$default_apps_dir")
+  fi
+
+  for apps_dir in "${apps_dirs[@]}"; do
+    for desktop_name in antigravity-app.desktop antigravity.desktop; do
+      patch_desktop_exec_for_cdp "$apps_dir/$desktop_name"
+    done
+  done
+}
+
+install_usage_monitor_runtime() {
+  local detected_node=""
+  local brew_prefix=""
+
+  has_antigravity_plugin "usage-monitor" || return 0
+
+  if detected_node="$(command -v node 2>/dev/null)" && [[ -f "$detected_node" && -x "$detected_node" ]]; then
+    printf 'already installed: Node.js (%s)\n' "$detected_node"
+    return 0
+  fi
+
+  if command -v brew >/dev/null 2>&1; then
+    brew_prefix="$(brew --prefix 2>/dev/null || true)"
+    if [[ -n "$brew_prefix" && -f "$brew_prefix/bin/node" && -x "$brew_prefix/bin/node" ]]; then
+      printf 'already installed: Node.js (%s/bin/node)\n' "$brew_prefix"
+      printf 'warning: add %s/bin to PATH so usage-monitor works in Antigravity CLI\n' "$brew_prefix" >&2
+      return 0
+    fi
+    run brew install node
+    if "$dry_run"; then
+      printf 'would install: Node.js (for usage-monitor)\n'
+      return 0
+    fi
+    if detected_node="$(command -v node 2>/dev/null)" && [[ -f "$detected_node" && -x "$detected_node" ]]; then
+      printf 'installed: Node.js (%s)\n' "$detected_node"
+      return 0
+    fi
+    if [[ -n "$brew_prefix" && -f "$brew_prefix/bin/node" && -x "$brew_prefix/bin/node" ]]; then
+      printf 'installed: Node.js (%s/bin/node)\n' "$brew_prefix"
+      printf 'warning: add %s/bin to PATH so usage-monitor works in Antigravity CLI\n' "$brew_prefix" >&2
+      return 0
+    fi
+    printf 'warning: Homebrew installed node, but node was not detected on PATH; usage-monitor in Antigravity CLI requires Node.js on PATH\n' >&2
+    return 0
+  fi
+
+  printf 'warning: Node.js (22.5+) was not found on PATH; usage-monitor in Antigravity CLI requires node on PATH\n' >&2
+}
+
 # Validate or render all managed config targets before changing any files.
 codex_config_target="$codex_home/config.toml"
 agy_settings_target="$gemini_home/antigravity-cli/settings.json"
@@ -1253,6 +1451,8 @@ fi
 if "$install_antigravity"; then
   install_antigravity_cli
   install_antigravity_app
+  configure_antigravity_desktop_cdp
+  install_usage_monitor_runtime
 fi
 
 if "$dry_run"; then

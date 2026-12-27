@@ -22,8 +22,16 @@ Review [Antigravity CLI settings](../antigravity-home/settings.json),
 [global instructions](../codex-home/AGENTS.md) first. Antigravity defaults
 select `Gemini 4 Neon (Medium)`, `toolPermission = "always-proceed"`,
 `allowNonWorkspaceAccess = true`, `enableTerminalSandbox = false`, and the App
-**Turbo** preset (`AGENT_PERMISSION_PRESET_TURBO`). Codex defaults select GPT-6
-Astra, disable approval prompts, and grant full filesystem access
+**Turbo** preset (`AGENT_PERMISSION_PRESET_TURBO`) with matching shared
+`globalPermissionGrants` allow/deny guards in `antigravity-home/config.json`
+(Desktop App model selection is set in the app UI rather than
+`antigravity-cli/settings.json`). On Linux, `install.sh` adds
+`--remote-debugging-port=0` to user Antigravity `.desktop` launchers so
+`usage-monitor` attaches on first launch. On Linux and macOS, `install.sh`
+installs `node` via Homebrew if missing (or warns when `node` is not on `PATH`
+for `agy` CLI); on Windows, `install.ps1` warns when `node` is not on `PATH`.
+Codex defaults select GPT-6 Astra, disable approval prompts, and grant full
+filesystem access
 (`approval_policy = "never"`, `sandbox_mode = "danger-full-access"`). Both
 authorize local commits and trust repositories under `~/github`. These are
 opinionated defaults that you should adapt to your workflow before installing.

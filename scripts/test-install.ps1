@@ -20,6 +20,7 @@ $previousUserProfile = [Environment]::GetEnvironmentVariable('USERPROFILE', 'Pro
 $previousLocalAppData = [Environment]::GetEnvironmentVariable('LOCALAPPDATA', 'Process')
 $previousWebTestLog = [Environment]::GetEnvironmentVariable('AGY_WEB_TEST_LOG', 'Process')
 $previousProcTestLog = [Environment]::GetEnvironmentVariable('AGY_PROC_TEST_LOG', 'Process')
+$previousPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')
 
 function Assert-Condition {
     param(
@@ -75,6 +76,10 @@ try {
     }
 
     function global:antigravity {
+        $global:LASTEXITCODE = 0
+    }
+
+    function global:node {
         $global:LASTEXITCODE = 0
     }
 
@@ -274,6 +279,9 @@ fast_mode = true
     Assert-Condition ($freshAgyConfig.userSettings.permissionPreset -eq 'AGENT_PERMISSION_PRESET_TURBO') 'Fresh Antigravity config lacks Turbo preset'
     Assert-Condition ($freshAgyConfig.userSettings.nonWorkspaceFileAccessPolicy -eq 'AGENT_SETTING_POLICY_ALLOW') 'Fresh Antigravity config lacks allow non-workspace policy'
     Assert-Condition ($freshAgyConfig.userSettings.enableTerminalSandbox -eq $false) 'Fresh Antigravity config lacks disabled sandbox'
+    Assert-Condition ($freshAgyConfig.userSettings.globalPermissionGrants.allow -contains 'command(*)') 'Fresh Antigravity config lacks globalPermissionGrants allow rules'
+    Assert-Condition ($freshAgyConfig.userSettings.globalPermissionGrants.deny -contains 'command(gh repo delete)') 'Fresh Antigravity config lacks globalPermissionGrants deny rules'
+    Assert-Condition ($freshAgyConfig.userSettings.globalPermissionGrants.deny -contains 'command(git reset --hard)') 'Fresh Antigravity config lacks git reset --hard deny guard'
 
     $freshHash = (Get-FileHash -LiteralPath $freshConfigPath).Hash
     $freshAgySettingsHash = (Get-FileHash -LiteralPath $freshAgySettingsPath).Hash
@@ -303,7 +311,8 @@ fast_mode = true
     $env:CODEX_HOME = $agyOnlyCodex
     $env:GEMINI_HOME = $agyOnlyGemini
     $env:AGENTS_HOME = $agyOnlyAgents
-    & (Join-Path $repoRoot 'scripts/install.ps1') -Antigravity | Out-Null
+    $agyOnlyOut = (& (Join-Path $repoRoot 'scripts/install.ps1') -Antigravity) -join "`n"
+    Assert-Condition ($agyOnlyOut -like '*already installed: Node.js*') '-Antigravity did not report detected Node.js'
     Assert-Condition (-not (Test-Path -LiteralPath $agyOnlyCodex)) '-Antigravity created CODEX_HOME'
     Assert-Link (Join-Path $agyOnlyGemini 'AGENTS.md') (Join-Path $repoRoot 'codex-home/AGENTS.md')
     Assert-Condition (Test-Path -LiteralPath (Join-Path (Join-Path $agyOnlyGemini 'antigravity-cli') 'settings.json') -PathType Leaf) '-Antigravity did not create settings.json'
@@ -445,6 +454,33 @@ fast_mode = true
         (Get-Content -LiteralPath $pluginsRootInstructionsPath -Raw).Trim() -eq 'keep gemini instructions' -and
         (Get-Item -LiteralPath $pluginsRootInstructionsPath).LinkType -ne 'SymbolicLink'
     ) 'Invalid Antigravity plugins root changed instructions'
+
+    # Verify missing Node.js emits a usage-monitor warning without failing install.
+    Remove-Item Function:\node -ErrorAction SilentlyContinue
+    $env:GEMINI_HOME = $testGeminiHome
+    $filteredPath = @(
+        ($env:PATH -split [System.IO.Path]::PathSeparator) |
+            Where-Object {
+                $entry = $_.Trim().Trim('"')
+                $entry -and
+                -not (Test-Path -LiteralPath (Join-Path $entry 'node.exe') -PathType Leaf) -and
+                -not (Test-Path -LiteralPath (Join-Path $entry 'node.cmd') -PathType Leaf) -and
+                -not (Test-Path -LiteralPath (Join-Path $entry 'node') -PathType Leaf)
+            }
+    ) -join [System.IO.Path]::PathSeparator
+    $env:PATH = $filteredPath
+    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+        $nodeWarnings = $null
+        & (Join-Path $repoRoot 'scripts/install.ps1') -DryRun -Antigravity -WarningVariable nodeWarnings -WarningAction SilentlyContinue | Out-Null
+        $nodeWarningText = ($nodeWarnings | ForEach-Object { $_.ToString() }) -join "`n"
+        Assert-Condition (
+            $nodeWarningText -like '*Node.js (22.5+) was not found on PATH; usage-monitor in Antigravity CLI requires node on PATH*'
+        ) 'Missing node did not emit expected usage-monitor warning'
+    }
+    $env:PATH = $previousPath
+    function global:node {
+        $global:LASTEXITCODE = 0
+    }
 
     # Verify Antigravity CLI and Desktop App detection and automatic installation.
     Remove-Item Function:\agy -ErrorAction SilentlyContinue
@@ -621,10 +657,18 @@ finally {
         $env:AGY_PROC_TEST_LOG = $previousProcTestLog
     }
 
+    if ($null -eq $previousPath) {
+        Remove-Item Env:PATH -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:PATH = $previousPath
+    }
+
     Remove-Item Function:\codex -ErrorAction SilentlyContinue
     Remove-Item Function:\git -ErrorAction SilentlyContinue
     Remove-Item Function:\agy -ErrorAction SilentlyContinue
     Remove-Item Function:\antigravity -ErrorAction SilentlyContinue
+    Remove-Item Function:\node -ErrorAction SilentlyContinue
     Remove-Item Function:\Invoke-WebRequest -ErrorAction SilentlyContinue
     Remove-Item Function:\Start-Process -ErrorAction SilentlyContinue
 
