@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset HOMEBREW_CASK_OPTS CUSTOM_TEST_APPIMAGE_DIR
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 task_test_root="$(mktemp -d "${TMPDIR:-/tmp}/titstack-install-test.XXXXXX")"
@@ -490,7 +491,7 @@ clean_path=""
 IFS=':' read -r -a path_entries <<<"$base_path"
 for path_entry in "${path_entries[@]}"; do
   [[ -n "$path_entry" ]] || continue
-  if [[ -x "$path_entry/agy" || -x "$path_entry/antigravity" ]]; then
+  if [[ -x "$path_entry/agy" || -x "$path_entry/antigravity" || -x "$path_entry/antigravity-app" || -x "$path_entry/brew" ]]; then
     if [[ ! -x "$path_entry/bash" && ! -x "$path_entry/sh" ]]; then
       continue
     fi
@@ -515,7 +516,8 @@ if [[ "$host_os" == "Darwin" ]]; then
   fi
 else
   if PATH="$clean_path" command -v antigravity >/dev/null 2>&1 ||
-    [[ -x "/opt/antigravity/antigravity" || -x "/opt/Antigravity/antigravity" || -x "/opt/Antigravity/Antigravity" ]]; then
+    PATH="$clean_path" command -v antigravity-app >/dev/null 2>&1 ||
+    [[ -x "/opt/antigravity/antigravity-app" || -x "/opt/antigravity/antigravity" || -x "/opt/Antigravity/antigravity-app" || -x "/opt/Antigravity/antigravity" || -x "/opt/Antigravity/Antigravity" ]]; then
     can_test_missing_app=false
   fi
 fi
@@ -553,11 +555,11 @@ if "$can_test_missing_cli" && "$can_test_missing_app"; then
     if [[ "$host_os" == "Linux" ]]; then
       archive_src="$task_test_root/fake-app-src/Antigravity-x64"
       mkdir -p "$archive_src/resources/app.asar.unpacked"
-      cat >"$archive_src/antigravity" <<'EOF'
+      cat >"$archive_src/antigravity-app" <<'EOF'
 #!/usr/bin/env bash
 exit 0
 EOF
-      chmod +x "$archive_src/antigravity"
+      chmod +x "$archive_src/antigravity-app"
       if [[ -n "$python_cmd" ]]; then
         "$python_cmd" - "$archive_src/resources/app.asar.unpacked/icon.ico" <<'PY'
 import pathlib
@@ -653,76 +655,260 @@ EOF
     bootstrap_path="$bootstrap_bin:$clean_path"
 
     # Dry-run reports missing CLI and App without downloading anything.
-    dry_curl_log="$task_test_root/dry-curl.log"
-    dry_bootstrap_out="$(
+    if [[ "$host_os" != "Linux" ]] || ! PATH="$bootstrap_path" command -v brew >/dev/null 2>&1; then
+      dry_curl_log="$task_test_root/dry-curl.log"
+      dry_bootstrap_out="$(
+        PATH="$bootstrap_path" HOME="$missing_home" \
+          CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
+          AGY_CURL_TEST_LOG="$dry_curl_log" AGY_TEST_PLATFORM_DIR="$test_platform_dir" \
+          AGY_TEST_ASSET_NAME="$test_asset_name" AGY_TEST_ARCHIVE_FIXTURE="$test_archive_fixture" \
+          "$repo_root/scripts/install.sh" --dry-run --antigravity
+      )"
+      grep -Fq 'would install: Antigravity CLI' <<<"$dry_bootstrap_out" ||
+        fail "dry-run did not report missing Antigravity CLI"
+      grep -Fq 'would install: Antigravity App' <<<"$dry_bootstrap_out" ||
+        fail "dry-run did not report missing Antigravity App"
+      [[ ! -e "$dry_curl_log" ]] ||
+        fail "dry-run invoked curl for Antigravity installation"
+
+      # --codex must not check or install Antigravity CLI or App.
+      codex_curl_log="$task_test_root/codex-curl.log"
       PATH="$bootstrap_path" HOME="$missing_home" \
         CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
-        AGY_CURL_TEST_LOG="$dry_curl_log" AGY_TEST_PLATFORM_DIR="$test_platform_dir" \
+        AGY_CURL_TEST_LOG="$codex_curl_log" \
+        "$repo_root/scripts/install.sh" --codex >/dev/null
+      [[ ! -e "$codex_curl_log" ]] ||
+        fail "--codex invoked curl for Antigravity installation"
+
+      # Real --antigravity install installs both CLI and Desktop App when missing.
+      install_curl_log="$task_test_root/install-curl.log"
+      PATH="$bootstrap_path" HOME="$missing_home" \
+        CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
+        AGY_CURL_TEST_LOG="$install_curl_log" AGY_TEST_PLATFORM_DIR="$test_platform_dir" \
         AGY_TEST_ASSET_NAME="$test_asset_name" AGY_TEST_ARCHIVE_FIXTURE="$test_archive_fixture" \
-        "$repo_root/scripts/install.sh" --dry-run --antigravity
-    )"
-    grep -Fq 'would install: Antigravity CLI' <<<"$dry_bootstrap_out" ||
-      fail "dry-run did not report missing Antigravity CLI"
-    grep -Fq 'would install: Antigravity App' <<<"$dry_bootstrap_out" ||
-      fail "dry-run did not report missing Antigravity App"
-    [[ ! -e "$dry_curl_log" ]] ||
-      fail "dry-run invoked curl for Antigravity installation"
-
-    # --codex must not check or install Antigravity CLI or App.
-    codex_curl_log="$task_test_root/codex-curl.log"
-    PATH="$bootstrap_path" HOME="$missing_home" \
-      CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
-      AGY_CURL_TEST_LOG="$codex_curl_log" \
-      "$repo_root/scripts/install.sh" --codex >/dev/null
-    [[ ! -e "$codex_curl_log" ]] ||
-      fail "--codex invoked curl for Antigravity installation"
-
-    # Real --antigravity install installs both CLI and Desktop App when missing.
-    install_curl_log="$task_test_root/install-curl.log"
-    PATH="$bootstrap_path" HOME="$missing_home" \
-      CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
-      AGY_CURL_TEST_LOG="$install_curl_log" AGY_TEST_PLATFORM_DIR="$test_platform_dir" \
-      AGY_TEST_ASSET_NAME="$test_asset_name" AGY_TEST_ARCHIVE_FIXTURE="$test_archive_fixture" \
-      "$repo_root/scripts/install.sh" --antigravity >/dev/null
-    [[ -x "$missing_home/.local/bin/agy" ]] ||
-      fail "installer did not install missing Antigravity CLI"
-    if [[ "$host_os" == "Linux" ]]; then
-      [[ -x "$missing_home/.local/share/antigravity/antigravity" ]] ||
-        fail "installer did not extract Antigravity App on Linux"
-      assert_link "$missing_home/.local/bin/antigravity" "$missing_home/.local/share/antigravity/antigravity"
-      [[ -f "$missing_home/.local/share/applications/antigravity.desktop" ]] ||
-        fail "installer did not create Antigravity desktop entry on Linux"
-      grep -Fqx "Exec=\"$missing_home/.local/bin/antigravity\" %U" "$missing_home/.local/share/applications/antigravity.desktop" ||
-        fail "installer did not quote Exec path in Antigravity desktop entry"
-      if [[ -n "$python_cmd" ]]; then
-        [[ -f "$missing_home/.local/share/antigravity/antigravity.png" ]] ||
-          fail "installer did not extract Antigravity desktop icon PNG on Linux"
-        grep -Fqx "Icon=$missing_home/.local/share/antigravity/antigravity.png" "$missing_home/.local/share/applications/antigravity.desktop" ||
-          fail "installer did not set Icon path in Antigravity desktop entry"
+        "$repo_root/scripts/install.sh" --antigravity >/dev/null
+      [[ -x "$missing_home/.local/bin/agy" ]] ||
+        fail "installer did not install missing Antigravity CLI"
+      if [[ "$host_os" == "Linux" ]]; then
+        [[ -x "$missing_home/.local/share/antigravity/antigravity-app" ]] ||
+          fail "installer did not extract Antigravity App on Linux"
+        assert_link "$missing_home/.local/bin/antigravity" "$missing_home/.local/share/antigravity/antigravity-app"
+        [[ -f "$missing_home/.local/share/applications/antigravity.desktop" ]] ||
+          fail "installer did not create Antigravity desktop entry on Linux"
+        grep -Fqx "Exec=\"$missing_home/.local/bin/antigravity\" %U" "$missing_home/.local/share/applications/antigravity.desktop" ||
+          fail "installer did not quote Exec path in Antigravity desktop entry"
+        if [[ -n "$python_cmd" ]]; then
+          [[ -f "$missing_home/.local/share/antigravity/antigravity.png" ]] ||
+            fail "installer did not extract Antigravity desktop icon PNG on Linux"
+          grep -Fqx "Icon=$missing_home/.local/share/antigravity/antigravity.png" "$missing_home/.local/share/applications/antigravity.desktop" ||
+            fail "installer did not set Icon path in Antigravity desktop entry"
+        fi
+      else
+        [[ -x "$missing_home/Applications/Antigravity.app/Contents/MacOS/Antigravity" ]] ||
+          fail "installer did not install Antigravity.app into user Applications on macOS"
       fi
-    else
-      [[ -x "$missing_home/Applications/Antigravity.app/Contents/MacOS/Antigravity" ]] ||
-        fail "installer did not install Antigravity.app into user Applications on macOS"
-    fi
-    grep -Fqx 'https://antigravity.google/cli/install.sh' "$install_curl_log" ||
-      fail "installer did not fetch Antigravity CLI install script"
-    grep -Fqx 'https://antigravity.google/docs/getting-started.md' "$install_curl_log" ||
-      fail "installer did not fetch getting-started doc for Antigravity App"
+      grep -Fqx 'https://antigravity.google/cli/install.sh' "$install_curl_log" ||
+        fail "installer did not fetch Antigravity CLI install script"
+      grep -Fqx 'https://antigravity.google/docs/getting-started.md' "$install_curl_log" ||
+        fail "installer did not fetch getting-started doc for Antigravity App"
 
-    # Repeat install detects both CLI and App and skips downloads.
-    repeat_curl_log="$task_test_root/repeat-curl.log"
-    repeat_bootstrap_out="$(
-      PATH="$bootstrap_path" HOME="$missing_home" \
-        CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
-        AGY_CURL_TEST_LOG="$repeat_curl_log" \
-        "$repo_root/scripts/install.sh" --antigravity
-    )"
-    [[ ! -e "$repeat_curl_log" ]] ||
-      fail "repeat install downloaded Antigravity again after it was installed"
-    grep -Fq 'already installed: Antigravity CLI' <<<"$repeat_bootstrap_out" ||
-      fail "repeat install did not report already-installed Antigravity CLI"
-    grep -Fq 'already installed: Antigravity App' <<<"$repeat_bootstrap_out" ||
-      fail "repeat install did not report already-installed Antigravity App"
+      # Repeat install detects both CLI and App and skips downloads.
+      repeat_curl_log="$task_test_root/repeat-curl.log"
+      repeat_bootstrap_out="$(
+        PATH="$bootstrap_path" HOME="$missing_home" \
+          CODEX_HOME="$missing_codex" GEMINI_HOME="$missing_gemini" AGENTS_HOME="$missing_agents" \
+          AGY_CURL_TEST_LOG="$repeat_curl_log" \
+          "$repo_root/scripts/install.sh" --antigravity
+      )"
+      [[ ! -e "$repeat_curl_log" ]] ||
+        fail "repeat install downloaded Antigravity again after it was installed"
+      grep -Fq 'already installed: Antigravity CLI' <<<"$repeat_bootstrap_out" ||
+        fail "repeat install did not report already-installed Antigravity CLI"
+      grep -Fq 'already installed: Antigravity App' <<<"$repeat_bootstrap_out" ||
+        fail "repeat install did not report already-installed Antigravity App"
+    fi
+
+    if [[ "$host_os" == "Linux" ]]; then
+      brew_bin="$task_test_root/brew bin"
+      brew_home="$task_test_root/brew home"
+      brew_codex="$task_test_root/brew codex"
+      brew_gemini="$task_test_root/brew gemini"
+      brew_agents="$task_test_root/brew agents"
+      brew_log="$task_test_root/brew-calls.log"
+      brew_curl_log="$task_test_root/brew-curl.log"
+      mkdir -p "$brew_bin" "$brew_home/.local/bin"
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$brew_home/.local/bin/agy"
+      chmod +x "$brew_home/.local/bin/agy"
+      cp "$fake_bin/git" "$brew_bin/git"
+      cat >"$brew_bin/brew" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -n "${AGY_BREW_TEST_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$AGY_BREW_TEST_LOG"
+fi
+if [[ "${1:-}" == "install" && "${2:-}" == "--cask" && "${3:-}" == "antigravity" ]]; then
+  mkdir -p "$HOME/Applications"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$HOME/Applications/Antigravity.AppImage"
+  chmod +x "$HOME/Applications/Antigravity.AppImage"
+fi
+EOF
+      chmod +x "$brew_bin/brew"
+      brew_dry_out="$(
+        PATH="$brew_bin:$bootstrap_path" HOME="$brew_home" \
+          CODEX_HOME="$brew_codex" GEMINI_HOME="$brew_gemini" AGENTS_HOME="$brew_agents" \
+          AGY_BREW_TEST_LOG="$brew_log" AGY_CURL_TEST_LOG="$brew_curl_log" \
+          "$repo_root/scripts/install.sh" --dry-run --antigravity
+      )"
+      grep -Fq '+ brew install --cask antigravity' <<<"$brew_dry_out" ||
+        fail "dry-run did not report Homebrew cask install for Antigravity App"
+      grep -Fq 'would install: Antigravity App' <<<"$brew_dry_out" ||
+        fail "dry-run did not report missing Antigravity App with Homebrew"
+      if [[ -e "$brew_log" ]] && grep -Eq '^install([[:space:]]|$)' "$brew_log"; then
+        fail "dry-run invoked brew install"
+      fi
+      [[ ! -e "$brew_curl_log" ]] || fail "dry-run invoked curl with Homebrew"
+      rm -f "$brew_log"
+
+      brew_install_out="$(
+        PATH="$brew_bin:$bootstrap_path" HOME="$brew_home" \
+          CODEX_HOME="$brew_codex" GEMINI_HOME="$brew_gemini" AGENTS_HOME="$brew_agents" \
+          AGY_BREW_TEST_LOG="$brew_log" AGY_CURL_TEST_LOG="$brew_curl_log" \
+          "$repo_root/scripts/install.sh" --antigravity
+      )"
+      grep -Fqx 'install --cask antigravity' "$brew_log" ||
+        fail "installer did not run brew install --cask antigravity"
+      [[ ! -e "$brew_curl_log" ]] || fail "installer invoked curl when Homebrew was available"
+      grep -Fq "installed: Antigravity App ($brew_home/Applications/Antigravity.AppImage)" <<<"$brew_install_out" ||
+        fail "installer did not report Homebrew-installed Antigravity App"
+
+      brew_repeat_log="$task_test_root/brew-repeat.log"
+      brew_repeat_out="$(
+        PATH="$brew_bin:$bootstrap_path" HOME="$brew_home" \
+          CODEX_HOME="$brew_codex" GEMINI_HOME="$brew_gemini" AGENTS_HOME="$brew_agents" \
+          AGY_BREW_TEST_LOG="$brew_repeat_log" AGY_CURL_TEST_LOG="$brew_curl_log" \
+          "$repo_root/scripts/install.sh" --antigravity
+      )"
+      [[ ! -e "$brew_repeat_log" ]] || fail "repeat install invoked brew after AppImage was installed"
+      grep -Fq "already installed: Antigravity App ($brew_home/Applications/Antigravity.AppImage)" <<<"$brew_repeat_out" ||
+        fail "repeat install did not detect Homebrew-installed Antigravity AppImage"
+
+      # Custom HOMEBREW_CASK_OPTS --appimagedir (including spaces when quoted) works without Python
+      # and is detected on rerun even when HOMEBREW_CASK_OPTS is unset via brew cask metadata.
+      custom_appimage_dir="$task_test_root/custom apps"
+      custom_brew_home="$task_test_root/custom brew home"
+      custom_brew_codex="$task_test_root/custom brew codex"
+      custom_brew_gemini="$task_test_root/custom brew gemini"
+      custom_brew_agents="$task_test_root/custom brew agents"
+      no_python_bin="$task_test_root/no python bin"
+      mkdir -p "$custom_brew_home/.local/bin" "$no_python_bin"
+      for req_cmd in bash sh env dirname basename uname date mkdir cp ln chmod rm mktemp cat readlink find sort grep mv tr sed; do
+        if req_cmd_path="$(PATH="$bootstrap_path" command -v "$req_cmd" 2>/dev/null)"; then
+          ln -s "$req_cmd_path" "$no_python_bin/$req_cmd"
+        fi
+      done
+      if PATH="$brew_bin:$no_python_bin" command -v python3 >/dev/null 2>&1 ||
+        PATH="$brew_bin:$no_python_bin" command -v python >/dev/null 2>&1; then
+        fail "no-python test PATH unexpectedly contained Python"
+      fi
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$custom_brew_home/.local/bin/agy"
+      chmod +x "$custom_brew_home/.local/bin/agy"
+      cat >"$brew_bin/brew" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -n "${AGY_BREW_TEST_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$AGY_BREW_TEST_LOG"
+fi
+if [[ "${1:-}" == "install" && "${2:-}" == "--cask" && "${3:-}" == "antigravity" ]]; then
+  mkdir -p "$CUSTOM_TEST_APPIMAGE_DIR"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$CUSTOM_TEST_APPIMAGE_DIR/Antigravity.AppImage"
+  chmod +x "$CUSTOM_TEST_APPIMAGE_DIR/Antigravity.AppImage"
+elif [[ "${1:-}" == "info" && "${2:-}" == "--cask" && "${3:-}" == "--json=v2" && "${4:-}" == "antigravity" ]]; then
+  if [[ -n "${CUSTOM_TEST_APPIMAGE_DIR:-}" && -x "$CUSTOM_TEST_APPIMAGE_DIR/Antigravity.AppImage" ]]; then
+    printf '{"casks":[{"token":"antigravity","installed":"2.99.0","artifacts":[{"app_image":["Antigravity.AppImage"],"target":"%s/Antigravity.AppImage"}]}]}\n' \
+      "$CUSTOM_TEST_APPIMAGE_DIR"
+  else
+    printf '{"casks":[{"token":"antigravity","installed":null,"artifacts":[]}]}\n'
+  fi
+fi
+EOF
+      chmod +x "$brew_bin/brew"
+      custom_brew_out="$(
+        PATH="$brew_bin:$no_python_bin" HOME="$custom_brew_home" \
+          HOMEBREW_CASK_OPTS="--appimagedir='$custom_appimage_dir'" \
+          CUSTOM_TEST_APPIMAGE_DIR="$custom_appimage_dir" \
+          CODEX_HOME="$custom_brew_codex" GEMINI_HOME="$custom_brew_gemini" AGENTS_HOME="$custom_brew_agents" \
+          "$repo_root/scripts/install.sh" --antigravity
+      )"
+      grep -Fq "installed: Antigravity App ($custom_appimage_dir/Antigravity.AppImage)" <<<"$custom_brew_out" ||
+        fail "installer did not detect Homebrew AppImage in custom --appimagedir without Python"
+
+      if [[ -n "$python_cmd" ]] || PATH="$bootstrap_path" command -v jq >/dev/null 2>&1; then
+        custom_rerun_log="$task_test_root/custom-brew-rerun.log"
+        custom_rerun_out="$(
+          PATH="$brew_bin:$bootstrap_path" HOME="$custom_brew_home" \
+            CUSTOM_TEST_APPIMAGE_DIR="$custom_appimage_dir" \
+            AGY_BREW_TEST_LOG="$custom_rerun_log" \
+            CODEX_HOME="$custom_brew_codex" GEMINI_HOME="$custom_brew_gemini" AGENTS_HOME="$custom_brew_agents" \
+            "$repo_root/scripts/install.sh" --antigravity
+        )"
+        if [[ -e "$custom_rerun_log" ]] && grep -Eq '^install([[:space:]]|$)' "$custom_rerun_log"; then
+          fail "rerun without HOMEBREW_CASK_OPTS invoked brew install despite installed custom AppImage"
+        fi
+        grep -Fq "already installed: Antigravity App ($custom_appimage_dir/Antigravity.AppImage)" <<<"$custom_rerun_out" ||
+          fail "rerun without HOMEBREW_CASK_OPTS did not detect Homebrew AppImage from cask metadata"
+      fi
+
+      # Non-executable existing AppImage fails preflight before mutating GEMINI_HOME.
+      conflict_brew_home="$task_test_root/conflict brew home"
+      conflict_brew_gemini="$task_test_root/conflict brew gemini"
+      mkdir -p "$conflict_brew_home/.local/bin" "$conflict_brew_home/Applications"
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$conflict_brew_home/.local/bin/agy"
+      chmod +x "$conflict_brew_home/.local/bin/agy"
+      printf 'not executable\n' >"$conflict_brew_home/Applications/Antigravity.AppImage"
+      if PATH="$brew_bin:$bootstrap_path" HOME="$conflict_brew_home" \
+        CODEX_HOME="$task_test_root/conflict brew codex" GEMINI_HOME="$conflict_brew_gemini" AGENTS_HOME="$task_test_root/conflict brew agents" \
+        "$repo_root/scripts/install.sh" --antigravity >"$task_test_root/brew-conflict.log" 2>&1; then
+        fail "installer accepted non-executable AppImage target"
+      fi
+      grep -q 'Antigravity AppImage already exists without being executable:' "$task_test_root/brew-conflict.log" ||
+        fail "AppImage conflict did not report expected preflight error"
+      [[ ! -e "$conflict_brew_gemini" && ! -L "$conflict_brew_gemini" ]] ||
+        fail "AppImage preflight failure mutated GEMINI_HOME"
+
+      # Brew success without producing a detectable AppImage reports an error.
+      noop_brew_home="$task_test_root/noop brew home"
+      mkdir -p "$noop_brew_home/.local/bin"
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$noop_brew_home/.local/bin/agy"
+      chmod +x "$noop_brew_home/.local/bin/agy"
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$brew_bin/brew"
+      chmod +x "$brew_bin/brew"
+      if PATH="$brew_bin:$bootstrap_path" HOME="$noop_brew_home" \
+        CODEX_HOME="$task_test_root/noop brew codex" GEMINI_HOME="$task_test_root/noop brew gemini" AGENTS_HOME="$task_test_root/noop brew agents" \
+        "$repo_root/scripts/install.sh" --antigravity >"$task_test_root/brew-noop.log" 2>&1; then
+        fail "installer succeeded when brew did not produce a detectable AppImage"
+      fi
+      grep -q 'Homebrew installed Antigravity cask, but the app was not detected' "$task_test_root/brew-noop.log" ||
+        fail "missing brew AppImage did not report expected error"
+
+      # antigravity-app is detected alongside an Antigravity IDE binary named antigravity.
+      ide_coexist_bin="$task_test_root/ide coexist bin"
+      ide_coexist_home="$task_test_root/ide coexist home"
+      mkdir -p "$ide_coexist_bin/resources/app" "$ide_coexist_home/.local/bin"
+      printf '{}\n' >"$ide_coexist_bin/resources/app/product.json"
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$ide_coexist_bin/antigravity"
+      chmod +x "$ide_coexist_bin/antigravity"
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$ide_coexist_home/.local/bin/antigravity-app"
+      chmod +x "$ide_coexist_home/.local/bin/antigravity-app"
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$ide_coexist_home/.local/bin/agy"
+      chmod +x "$ide_coexist_home/.local/bin/agy"
+      ide_coexist_out="$(
+        PATH="$ide_coexist_bin:$bootstrap_path" HOME="$ide_coexist_home" \
+          CODEX_HOME="$task_test_root/ide coexist codex" GEMINI_HOME="$task_test_root/ide coexist gemini" AGENTS_HOME="$task_test_root/ide coexist agents" \
+          "$repo_root/scripts/install.sh" --dry-run --antigravity
+      )"
+      grep -Fq "already installed: Antigravity App ($ide_coexist_home/.local/bin/antigravity-app)" <<<"$ide_coexist_out" ||
+        fail "installer did not detect antigravity-app alongside Antigravity IDE"
+    fi
   fi
 fi
 
