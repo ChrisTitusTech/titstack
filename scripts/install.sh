@@ -548,44 +548,105 @@ is_complete_macos_app_bundle() {
   }
 }
 
+split_shell_words() {
+  local input="$1"
+  local len="${#input}"
+  local i=0
+  local ch=""
+  local next=""
+  local token=""
+  local in_token=false
+  local quote=""
+
+  parsed_words=()
+  while ((i < len)); do
+    ch="${input:i:1}"
+    if [[ -n "$quote" ]]; then
+      if [[ "$quote" == "'" ]]; then
+        if [[ "$ch" == "'" ]]; then
+          quote=""
+        else
+          token+="$ch"
+        fi
+      else
+        if [[ "$ch" == '"' ]]; then
+          quote=""
+        elif [[ "$ch" == "\\" && $((i + 1)) -lt len ]]; then
+          next="${input:i+1:1}"
+          case "$next" in
+            '"' | "\\" | '$' | '`')
+              token+="$next"
+              i=$((i + 1))
+              ;;
+            $'\n')
+              i=$((i + 1))
+              ;;
+            *)
+              token+="$ch"
+              ;;
+          esac
+        else
+          token+="$ch"
+        fi
+      fi
+    else
+      case "$ch" in
+        ' ' | $'\t' | $'\n')
+          if "$in_token"; then
+            parsed_words+=("$token")
+            token=""
+            in_token=false
+          fi
+          ;;
+        "'" | '"')
+          quote="$ch"
+          in_token=true
+          ;;
+        "\\")
+          if ((i + 1 < len)); then
+            next="${input:i+1:1}"
+            if [[ "$next" == $'\n' ]]; then
+              i=$((i + 1))
+            else
+              in_token=true
+              token+="$next"
+              i=$((i + 1))
+            fi
+          else
+            in_token=true
+            token+="\\"
+          fi
+          ;;
+        *)
+          token+="$ch"
+          in_token=true
+          ;;
+      esac
+    fi
+    i=$((i + 1))
+  done
+
+  if [[ -n "$quote" ]]; then
+    parsed_words=()
+    return 1
+  fi
+  if "$in_token"; then
+    parsed_words+=("$token")
+  fi
+  return 0
+}
+
 brew_antigravity_appimage_path() {
   local appimage_dir="$HOME/Applications"
-  local opts=()
-  local candidate
-  local py_cmd=""
-  local opt=""
+  local parsed_words=()
   local i
-  local next_is_dir=false
   local parsed_dir=""
   local tilde='~'
 
-  if [[ -n "${HOMEBREW_CASK_OPTS:-}" ]]; then
-    for candidate in python3 python; do
-      if command -v "$candidate" >/dev/null 2>&1; then
-        py_cmd="$candidate"
-        break
-      fi
-    done
-
-    if [[ -n "$py_cmd" ]]; then
-      while IFS= read -r -d '' opt; do
-        opts+=("$opt")
-      done < <("$py_cmd" -c 'import os, shlex, sys
-for token in shlex.split(os.environ.get("HOMEBREW_CASK_OPTS", "")):
-    sys.stdout.write(token + "\0")
-' 2>/dev/null || true)
-    else
-      read -r -a opts <<<"$HOMEBREW_CASK_OPTS"
-    fi
-
-    for ((i = 0; i < ${#opts[@]}; i++)); do
-      if "$next_is_dir"; then
-        parsed_dir="${opts[$i]}"
-        next_is_dir=false
-      elif [[ "${opts[$i]}" == --appimagedir=* ]]; then
-        parsed_dir="${opts[$i]#--appimagedir=}"
-      elif [[ "${opts[$i]}" == "--appimagedir" ]]; then
-        next_is_dir=true
+  if [[ -n "${HOMEBREW_CASK_OPTS:-}" ]] && split_shell_words "$HOMEBREW_CASK_OPTS"; then
+    for ((i = 0; i < ${#parsed_words[@]}; i++)); do
+      if [[ "${parsed_words[$i]}" == --appimagedir=* ]]; then
+        parsed_dir="${parsed_words[$i]#--appimagedir=}"
       fi
     done
     if [[ -n "$parsed_dir" ]]; then
@@ -602,12 +663,57 @@ for token in shlex.split(os.environ.get("HOMEBREW_CASK_OPTS", "")):
   printf '%s/Antigravity.AppImage\n' "${appimage_dir%/}"
 }
 
+brew_installed_antigravity_appimage_path() {
+  local brew_json=""
+  local candidate=""
+  local py_cmd=""
+
+  command -v brew >/dev/null 2>&1 || return 1
+  brew_json="$(HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_ENV_HINTS=1 brew info --cask --json=v2 antigravity 2>/dev/null)" || return 1
+  [[ -n "$brew_json" ]] || return 1
+
+  for candidate in python3 python; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      py_cmd="$candidate"
+      break
+    fi
+  done
+
+  if [[ -n "$py_cmd" ]]; then
+    "$py_cmd" -c 'import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    raise SystemExit(1)
+for cask in data.get("casks") or []:
+    if not cask.get("installed"):
+        continue
+    for artifact in cask.get("artifacts") or []:
+        if isinstance(artifact, dict) and "app_image" in artifact:
+            target = artifact.get("target")
+            if isinstance(target, str) and target:
+                print(target)
+                raise SystemExit(0)
+raise SystemExit(1)
+' <<<"$brew_json" 2>/dev/null
+    return $?
+  fi
+
+  if command -v jq >/dev/null 2>&1; then
+    jq -er 'first(.casks[]? | select((.installed | type) == "string" and (.installed | length) > 0) | .artifacts[]? | select(type == "object" and has("app_image")) | .target | select(type == "string" and length > 0))' <<<"$brew_json" 2>/dev/null
+    return $?
+  fi
+
+  return 1
+}
+
 detect_antigravity_app() {
   local host_os
   local detected=""
   local candidate
   local candidate_name
   local brew_appimage_path=""
+  local brew_installed_path=""
 
   host_os="$(uname -s)"
   case "$host_os" in
@@ -648,6 +754,11 @@ detect_antigravity_app() {
           return 0
         fi
       done
+      if brew_installed_path="$(brew_installed_antigravity_appimage_path)" &&
+        [[ -f "$brew_installed_path" && -x "$brew_installed_path" ]]; then
+        printf '%s\n' "$brew_installed_path"
+        return 0
+      fi
       ;;
   esac
 
@@ -795,6 +906,7 @@ install_antigravity_app() {
   local extract_dir
   local extracted_bin=""
   local candidate
+  local candidate_name
   local extracted_dir
   local bin_name
   local install_dir
@@ -1062,6 +1174,16 @@ if "$install_antigravity"; then
         if [[ -e "$brew_appimage_target" || -L "$brew_appimage_target" ]]; then
           printf 'error: Antigravity AppImage already exists without being executable: %s\n' \
             "$brew_appimage_target" >&2
+          exit 1
+        fi
+        if brew_installed_target="$(brew_installed_antigravity_appimage_path)"; then
+          if [[ -e "$brew_installed_target" || -L "$brew_installed_target" ]]; then
+            printf 'error: Antigravity AppImage already exists without being executable: %s\n' \
+              "$brew_installed_target" >&2
+          else
+            printf 'error: Homebrew reports Antigravity cask is already installed, but %s is missing; run "brew reinstall --cask antigravity"\n' \
+              "$brew_installed_target" >&2
+          fi
           exit 1
         fi
       else

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset HOMEBREW_CASK_OPTS CUSTOM_TEST_APPIMAGE_DIR
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 task_test_root="$(mktemp -d "${TMPDIR:-/tmp}/titstack-install-test.XXXXXX")"
@@ -654,7 +655,7 @@ EOF
     bootstrap_path="$bootstrap_bin:$clean_path"
 
     # Dry-run reports missing CLI and App without downloading anything.
-    if ! PATH="$bootstrap_path" command -v brew >/dev/null 2>&1; then
+    if [[ "$host_os" != "Linux" ]] || ! PATH="$bootstrap_path" command -v brew >/dev/null 2>&1; then
       dry_curl_log="$task_test_root/dry-curl.log"
       dry_bootstrap_out="$(
         PATH="$bootstrap_path" HOME="$missing_home" \
@@ -762,8 +763,11 @@ EOF
         fail "dry-run did not report Homebrew cask install for Antigravity App"
       grep -Fq 'would install: Antigravity App' <<<"$brew_dry_out" ||
         fail "dry-run did not report missing Antigravity App with Homebrew"
-      [[ ! -e "$brew_log" ]] || fail "dry-run invoked brew"
+      if [[ -e "$brew_log" ]] && grep -Eq '^install([[:space:]]|$)' "$brew_log"; then
+        fail "dry-run invoked brew install"
+      fi
       [[ ! -e "$brew_curl_log" ]] || fail "dry-run invoked curl with Homebrew"
+      rm -f "$brew_log"
 
       brew_install_out="$(
         PATH="$brew_bin:$bootstrap_path" HOME="$brew_home" \
@@ -771,7 +775,7 @@ EOF
           AGY_BREW_TEST_LOG="$brew_log" AGY_CURL_TEST_LOG="$brew_curl_log" \
           "$repo_root/scripts/install.sh" --antigravity
       )"
-      [[ "$(cat "$brew_log")" == "install --cask antigravity" ]] ||
+      grep -Fqx 'install --cask antigravity' "$brew_log" ||
         fail "installer did not run brew install --cask antigravity"
       [[ ! -e "$brew_curl_log" ]] || fail "installer invoked curl when Homebrew was available"
       grep -Fq "installed: Antigravity App ($brew_home/Applications/Antigravity.AppImage)" <<<"$brew_install_out" ||
@@ -788,34 +792,71 @@ EOF
       grep -Fq "already installed: Antigravity App ($brew_home/Applications/Antigravity.AppImage)" <<<"$brew_repeat_out" ||
         fail "repeat install did not detect Homebrew-installed Antigravity AppImage"
 
-      # Custom HOMEBREW_CASK_OPTS --appimagedir (including spaces when quoted) is detected after brew install.
+      # Custom HOMEBREW_CASK_OPTS --appimagedir (including spaces when quoted) works without Python
+      # and is detected on rerun even when HOMEBREW_CASK_OPTS is unset via brew cask metadata.
       custom_appimage_dir="$task_test_root/custom apps"
       custom_brew_home="$task_test_root/custom brew home"
       custom_brew_codex="$task_test_root/custom brew codex"
       custom_brew_gemini="$task_test_root/custom brew gemini"
       custom_brew_agents="$task_test_root/custom brew agents"
-      mkdir -p "$custom_brew_home/.local/bin"
+      no_python_bin="$task_test_root/no python bin"
+      mkdir -p "$custom_brew_home/.local/bin" "$no_python_bin"
+      for req_cmd in bash sh env dirname basename uname date mkdir cp ln chmod rm mktemp cat readlink find sort grep mv tr sed; do
+        if req_cmd_path="$(PATH="$bootstrap_path" command -v "$req_cmd" 2>/dev/null)"; then
+          ln -s "$req_cmd_path" "$no_python_bin/$req_cmd"
+        fi
+      done
+      if PATH="$brew_bin:$no_python_bin" command -v python3 >/dev/null 2>&1 ||
+        PATH="$brew_bin:$no_python_bin" command -v python >/dev/null 2>&1; then
+        fail "no-python test PATH unexpectedly contained Python"
+      fi
       printf '#!/usr/bin/env bash\nexit 0\n' >"$custom_brew_home/.local/bin/agy"
       chmod +x "$custom_brew_home/.local/bin/agy"
       cat >"$brew_bin/brew" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ -n "${AGY_BREW_TEST_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$AGY_BREW_TEST_LOG"
+fi
 if [[ "${1:-}" == "install" && "${2:-}" == "--cask" && "${3:-}" == "antigravity" ]]; then
   mkdir -p "$CUSTOM_TEST_APPIMAGE_DIR"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$CUSTOM_TEST_APPIMAGE_DIR/Antigravity.AppImage"
   chmod +x "$CUSTOM_TEST_APPIMAGE_DIR/Antigravity.AppImage"
+elif [[ "${1:-}" == "info" && "${2:-}" == "--cask" && "${3:-}" == "--json=v2" && "${4:-}" == "antigravity" ]]; then
+  if [[ -n "${CUSTOM_TEST_APPIMAGE_DIR:-}" && -x "$CUSTOM_TEST_APPIMAGE_DIR/Antigravity.AppImage" ]]; then
+    printf '{"casks":[{"token":"antigravity","installed":"2.99.0","artifacts":[{"app_image":["Antigravity.AppImage"],"target":"%s/Antigravity.AppImage"}]}]}\n' \
+      "$CUSTOM_TEST_APPIMAGE_DIR"
+  else
+    printf '{"casks":[{"token":"antigravity","installed":null,"artifacts":[]}]}\n'
+  fi
 fi
 EOF
       chmod +x "$brew_bin/brew"
       custom_brew_out="$(
-        PATH="$brew_bin:$bootstrap_path" HOME="$custom_brew_home" \
+        PATH="$brew_bin:$no_python_bin" HOME="$custom_brew_home" \
           HOMEBREW_CASK_OPTS="--appimagedir='$custom_appimage_dir'" \
           CUSTOM_TEST_APPIMAGE_DIR="$custom_appimage_dir" \
           CODEX_HOME="$custom_brew_codex" GEMINI_HOME="$custom_brew_gemini" AGENTS_HOME="$custom_brew_agents" \
           "$repo_root/scripts/install.sh" --antigravity
       )"
       grep -Fq "installed: Antigravity App ($custom_appimage_dir/Antigravity.AppImage)" <<<"$custom_brew_out" ||
-        fail "installer did not detect Homebrew AppImage in custom --appimagedir"
+        fail "installer did not detect Homebrew AppImage in custom --appimagedir without Python"
+
+      if [[ -n "$python_cmd" ]] || PATH="$bootstrap_path" command -v jq >/dev/null 2>&1; then
+        custom_rerun_log="$task_test_root/custom-brew-rerun.log"
+        custom_rerun_out="$(
+          PATH="$brew_bin:$bootstrap_path" HOME="$custom_brew_home" \
+            CUSTOM_TEST_APPIMAGE_DIR="$custom_appimage_dir" \
+            AGY_BREW_TEST_LOG="$custom_rerun_log" \
+            CODEX_HOME="$custom_brew_codex" GEMINI_HOME="$custom_brew_gemini" AGENTS_HOME="$custom_brew_agents" \
+            "$repo_root/scripts/install.sh" --antigravity
+        )"
+        if [[ -e "$custom_rerun_log" ]] && grep -Eq '^install([[:space:]]|$)' "$custom_rerun_log"; then
+          fail "rerun without HOMEBREW_CASK_OPTS invoked brew install despite installed custom AppImage"
+        fi
+        grep -Fq "already installed: Antigravity App ($custom_appimage_dir/Antigravity.AppImage)" <<<"$custom_rerun_out" ||
+          fail "rerun without HOMEBREW_CASK_OPTS did not detect Homebrew AppImage from cask metadata"
+      fi
 
       # Non-executable existing AppImage fails preflight before mutating GEMINI_HOME.
       conflict_brew_home="$task_test_root/conflict brew home"
