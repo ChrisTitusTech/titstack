@@ -1109,6 +1109,7 @@ patch_desktop_exec_for_cdp() {
   local has_cdp
   local insert_at
   local first_field_code_idx
+  local orig_mode=""
   local i
   local changed=false
   local output_lines=()
@@ -1223,7 +1224,7 @@ patch_desktop_exec_for_cdp() {
       if ((bin_idx >= 0)); then
         for ((i = bin_idx + 1; i < ${#tok_values[@]}; i++)); do
           unquoted="${tok_values[$i]}"
-          if [[ "${tok_quoted[$i]}" == false && "$unquoted" == "--" ]]; then
+          if [[ "$unquoted" == "--" ]]; then
             break
           fi
           if [[ "$unquoted" == "--remote-debugging-port" || "$unquoted" == --remote-debugging-port=* ]]; then
@@ -1239,7 +1240,7 @@ patch_desktop_exec_for_cdp() {
         ! "$has_cdp"; then
         insert_at=-1
         for ((i = bin_idx + 1; i < ${#tok_values[@]}; i++)); do
-          if [[ "${tok_quoted[$i]}" == false && "${tok_values[$i]}" == "--" ]]; then
+          if [[ "${tok_values[$i]}" == "--" ]]; then
             insert_at="${tok_starts[$i]}"
             break
           fi
@@ -1281,10 +1282,15 @@ patch_desktop_exec_for_cdp() {
     return 0
   fi
 
+  if ! orig_mode="$(stat -c '%a' -- "$desktop_file" 2>/dev/null || stat -f '%Lp' -- "$desktop_file" 2>/dev/null)" || [[ -z "$orig_mode" ]]; then
+    printf 'error: failed to read mode of desktop entry %s\n' "$desktop_file" >&2
+    exit 1
+  fi
   agy_desktop_tmp_file="$(mktemp "$(dirname "$desktop_file")/.titstack-desktop.XXXXXX")"
   if ! cp -p -- "$desktop_file" "$agy_desktop_tmp_file" ||
     ! chmod u+w -- "$agy_desktop_tmp_file" ||
     ! printf '%s\n' "${output_lines[@]}" >"$agy_desktop_tmp_file" ||
+    ! chmod -- "$orig_mode" "$agy_desktop_tmp_file" ||
     ! mv -f -- "$agy_desktop_tmp_file" "$desktop_file"; then
     rm -f -- "$agy_desktop_tmp_file"
     agy_desktop_tmp_file=""
@@ -1322,21 +1328,52 @@ configure_antigravity_desktop_cdp() {
   done
 }
 
+is_supported_node_version() {
+  local node_bin="$1"
+  local raw_version=""
+  local version=""
+  local major=""
+  local minor=""
+
+  raw_version="$("$node_bin" -v 2>/dev/null || true)"
+  raw_version="${raw_version#v}"
+  version="${raw_version%%[[:space:]]*}"
+  if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+) ]]; then
+    return 1
+  fi
+  major="${BASH_REMATCH[1]}"
+  minor="${BASH_REMATCH[2]}"
+  ((10#$major > 22 || (10#$major == 22 && 10#$minor >= 5)))
+}
+
 install_usage_monitor_runtime() {
   local detected_node=""
   local brew_prefix=""
+  local brew_node=""
+  local node_version=""
 
   has_antigravity_plugin "usage-monitor" || return 0
 
   if detected_node="$(command -v node 2>/dev/null)" && [[ -f "$detected_node" && -x "$detected_node" ]]; then
-    printf 'already installed: Node.js (%s)\n' "$detected_node"
+    if is_supported_node_version "$detected_node"; then
+      printf 'already installed: Node.js (%s)\n' "$detected_node"
+    else
+      node_version="$("$detected_node" -v 2>/dev/null || printf 'unknown')"
+      printf 'warning: Node.js 22.5+ is recommended for usage-monitor; found %s (%s)\n' "$node_version" "$detected_node" >&2
+    fi
     return 0
   fi
 
   if command -v brew >/dev/null 2>&1; then
     brew_prefix="$(brew --prefix 2>/dev/null || true)"
-    if [[ -n "$brew_prefix" && -f "$brew_prefix/bin/node" && -x "$brew_prefix/bin/node" ]]; then
-      printf 'already installed: Node.js (%s/bin/node)\n' "$brew_prefix"
+    brew_node="$brew_prefix/bin/node"
+    if [[ -n "$brew_prefix" && -f "$brew_node" && -x "$brew_node" ]]; then
+      if is_supported_node_version "$brew_node"; then
+        printf 'already installed: Node.js (%s)\n' "$brew_node"
+      else
+        node_version="$("$brew_node" -v 2>/dev/null || printf 'unknown')"
+        printf 'warning: Node.js 22.5+ is recommended for usage-monitor; found %s (%s)\n' "$node_version" "$brew_node" >&2
+      fi
       printf 'warning: add %s/bin to PATH so usage-monitor works in Antigravity CLI\n' "$brew_prefix" >&2
       return 0
     fi
@@ -1346,11 +1383,21 @@ install_usage_monitor_runtime() {
       return 0
     fi
     if detected_node="$(command -v node 2>/dev/null)" && [[ -f "$detected_node" && -x "$detected_node" ]]; then
-      printf 'installed: Node.js (%s)\n' "$detected_node"
+      if is_supported_node_version "$detected_node"; then
+        printf 'installed: Node.js (%s)\n' "$detected_node"
+      else
+        node_version="$("$detected_node" -v 2>/dev/null || printf 'unknown')"
+        printf 'warning: Node.js 22.5+ is recommended for usage-monitor; found %s (%s)\n' "$node_version" "$detected_node" >&2
+      fi
       return 0
     fi
-    if [[ -n "$brew_prefix" && -f "$brew_prefix/bin/node" && -x "$brew_prefix/bin/node" ]]; then
-      printf 'installed: Node.js (%s/bin/node)\n' "$brew_prefix"
+    if [[ -n "$brew_prefix" && -f "$brew_node" && -x "$brew_node" ]]; then
+      if is_supported_node_version "$brew_node"; then
+        printf 'installed: Node.js (%s)\n' "$brew_node"
+      else
+        node_version="$("$brew_node" -v 2>/dev/null || printf 'unknown')"
+        printf 'warning: Node.js 22.5+ is recommended for usage-monitor; found %s (%s)\n' "$node_version" "$brew_node" >&2
+      fi
       printf 'warning: add %s/bin to PATH so usage-monitor works in Antigravity CLI\n' "$brew_prefix" >&2
       return 0
     fi

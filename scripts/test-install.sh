@@ -75,6 +75,9 @@ EOF
 chmod +x "$fake_bin/antigravity"
 cat >"$fake_bin/node" <<'EOF'
 #!/usr/bin/env bash
+if [[ "${1:-}" == "-v" || "${1:-}" == "--version" ]]; then
+  printf 'v22.5.0\n'
+fi
 exit 0
 EOF
 chmod +x "$fake_bin/node"
@@ -867,6 +870,10 @@ EOF
       grep -Fqx 'Exec=/opt/Antigravity.AppImage --remote-debugging-port=0 -- %U' \
         "$cdp_xdg/applications/antigravity-app.desktop" ||
         fail "installer did not patch read-only XDG_DATA_HOME desktop launcher before --"
+      cdp_xdg_mode="$(stat -c '%a' -- "$cdp_xdg/applications/antigravity-app.desktop")"
+      [[ "$cdp_xdg_mode" == "444" ]] ||
+        fail "installer changed mode of read-only XDG_DATA_HOME desktop launcher (expected 444, got $cdp_xdg_mode)"
+      chmod u+w -- "$cdp_xdg/applications/antigravity-app.desktop"
 
       # Bare executable names resolve via PATH for IDE detection, and quoted " -- " is never split.
       cat >"$cdp_home/.local/share/applications/antigravity.desktop" <<'EOF'
@@ -904,6 +911,20 @@ EOF
       grep -Fqx 'Exec=/opt/Antigravity.AppImage --remote-debugging-port=0 -- --remote-debugging-port=9222' \
         "$cdp_xdg/applications/antigravity-app.desktop" ||
         fail "installer skipped CDP injection because of --remote-debugging-port after unquoted --"
+
+      # Quoted "--" separator is still decoded and honored as an argument separator.
+      cat >"$cdp_xdg/applications/antigravity-app.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity App Quoted Separator
+Exec=/opt/Antigravity.AppImage "--" %U
+Type=Application
+EOF
+      PATH="$cdp_ide_dir:$bootstrap_path" HOME="$cdp_home" XDG_DATA_HOME="$cdp_xdg" \
+        CODEX_HOME="$task_test_root/cdp codex" GEMINI_HOME="$task_test_root/cdp gemini" AGENTS_HOME="$task_test_root/cdp agents" \
+        "$repo_root/scripts/install.sh" --antigravity >/dev/null
+      grep -Fqx 'Exec=/opt/Antigravity.AppImage --remote-debugging-port=0 "--" %U' \
+        "$cdp_xdg/applications/antigravity-app.desktop" ||
+        fail "installer did not insert --remote-debugging-port=0 before quoted \"--\" separator"
 
       # Custom HOMEBREW_CASK_OPTS --appimagedir (including spaces when quoted) works without Python
       # and is detected on rerun even when HOMEBREW_CASK_OPTS is unset via brew cask metadata.
@@ -1057,11 +1078,58 @@ if [[ -n "${AGY_NODE_BREW_LOG:-}" ]]; then
   printf '%s\n' "$*" >>"$AGY_NODE_BREW_LOG"
 fi
 if [[ "${1:-}" == "install" && "${2:-}" == "node" ]]; then
-  printf '#!/usr/bin/env bash\nexit 0\n' >"$(dirname "$0")/node"
+  cat >"$(dirname "$0")/node" <<'NODE_EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-v" || "${1:-}" == "--version" ]]; then
+  printf 'v22.5.0\n'
+fi
+exit 0
+NODE_EOF
   chmod +x "$(dirname "$0")/node"
+elif [[ "${1:-}" == "--prefix" && -n "${AGY_NODE_BREW_PREFIX:-}" ]]; then
+  printf '%s\n' "$AGY_NODE_BREW_PREFIX"
 fi
 EOF
   chmod +x "$node_brew_bin/brew"
+
+  # Outdated Node.js (< 22.5) on PATH and under brew --prefix/bin warns instead of reporting installed.
+  old_node_bin="$task_test_root/old node bin"
+  old_node_err="$task_test_root/old-node.err"
+  mkdir -p "$old_node_bin"
+  cat >"$old_node_bin/node" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-v" || "${1:-}" == "--version" ]]; then
+  printf 'v20.18.0\n'
+fi
+exit 0
+EOF
+  chmod +x "$old_node_bin/node"
+  old_node_out="$(
+    PATH="$old_node_bin:$node_test_bin" HOME="$test_user_home" \
+      CODEX_HOME="$task_test_root/old node codex" GEMINI_HOME="$task_test_root/old node gemini" AGENTS_HOME="$task_test_root/old node agents" \
+      "$repo_root/scripts/install.sh" --antigravity 2>"$old_node_err"
+  )"
+  ! grep -Fq 'already installed: Node.js' <<<"$old_node_out" ||
+    fail "outdated Node.js on PATH was reported as already installed"
+  grep -Fq 'Node.js 22.5+ is recommended for usage-monitor; found v20.18.0' "$old_node_err" ||
+    fail "outdated Node.js on PATH did not emit version warning"
+
+  old_brew_prefix="$task_test_root/old brew prefix"
+  old_brew_err="$task_test_root/old-brew-node.err"
+  mkdir -p "$old_brew_prefix/bin"
+  cp "$old_node_bin/node" "$old_brew_prefix/bin/node"
+  old_brew_out="$(
+    PATH="$node_brew_bin:$node_test_bin" HOME="$test_user_home" \
+      AGY_NODE_BREW_PREFIX="$old_brew_prefix" \
+      CODEX_HOME="$task_test_root/old brew codex" GEMINI_HOME="$task_test_root/old brew gemini" AGENTS_HOME="$task_test_root/old brew agents" \
+      "$repo_root/scripts/install.sh" --antigravity 2>"$old_brew_err"
+  )"
+  ! grep -Fq 'already installed: Node.js' <<<"$old_brew_out" ||
+    fail "outdated Homebrew Node.js was reported as already installed"
+  grep -Fq 'Node.js 22.5+ is recommended for usage-monitor; found v20.18.0' "$old_brew_err" ||
+    fail "outdated Homebrew Node.js did not emit version warning"
+  grep -Fq "add $old_brew_prefix/bin to PATH" "$old_brew_err" ||
+    fail "outdated Homebrew Node.js did not emit PATH warning"
 
   node_dry_out="$(
     PATH="$node_brew_bin:$node_test_bin" HOME="$test_user_home" \
