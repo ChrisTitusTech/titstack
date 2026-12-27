@@ -19,11 +19,14 @@ wants the same safe Codex baseline in multiple repositories.
   automatically from the official Antigravity distribution (respecting
   `--dry-run` / `-DryRun` and skipping on `--codex` / `-Codex` installs).
 - Install global agent instructions, Antigravity defaults (`Gemini 4 Neon
-  (Medium)`, Turbo/allow-all access, and default Antigravity plugins listed in
-  `antigravity-home/plugins.txt` when absent), Codex configuration, rules,
-  local-model profiles, and reusable skills from this repository, with optional
-  single-tool targeting (`--antigravity` / `--codex`, `-Antigravity` /
-  `-Codex`).
+  (Medium)`, Turbo/allow-all access with matching shared
+  `globalPermissionGrants` allow/deny guards in `antigravity-home/config.json`,
+  and default Antigravity plugins listed in `antigravity-home/plugins.txt` when
+  absent, including Linux `.desktop` `--remote-debugging-port=0` provisioning
+  and `node` runtime checks/Homebrew install for `usage-monitor`), Codex
+  configuration, rules, local-model profiles, and reusable skills from this
+  repository, with optional single-tool targeting (`--antigravity` / `--codex`,
+  `-Antigravity` / `-Codex`).
 - Optionally install an explicit list of recommended Codex plugins from
   configured marketplaces.
 - Trust the current user's `~/github` directory and every Git worktree

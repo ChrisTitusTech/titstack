@@ -20,6 +20,7 @@ $previousUserProfile = [Environment]::GetEnvironmentVariable('USERPROFILE', 'Pro
 $previousLocalAppData = [Environment]::GetEnvironmentVariable('LOCALAPPDATA', 'Process')
 $previousWebTestLog = [Environment]::GetEnvironmentVariable('AGY_WEB_TEST_LOG', 'Process')
 $previousProcTestLog = [Environment]::GetEnvironmentVariable('AGY_PROC_TEST_LOG', 'Process')
+$previousPath = [Environment]::GetEnvironmentVariable('PATH', 'Process')
 
 function Assert-Condition {
     param(
@@ -75,6 +76,10 @@ try {
     }
 
     function global:antigravity {
+        $global:LASTEXITCODE = 0
+    }
+
+    function global:node {
         $global:LASTEXITCODE = 0
     }
 
@@ -274,6 +279,9 @@ fast_mode = true
     Assert-Condition ($freshAgyConfig.userSettings.permissionPreset -eq 'AGENT_PERMISSION_PRESET_TURBO') 'Fresh Antigravity config lacks Turbo preset'
     Assert-Condition ($freshAgyConfig.userSettings.nonWorkspaceFileAccessPolicy -eq 'AGENT_SETTING_POLICY_ALLOW') 'Fresh Antigravity config lacks allow non-workspace policy'
     Assert-Condition ($freshAgyConfig.userSettings.enableTerminalSandbox -eq $false) 'Fresh Antigravity config lacks disabled sandbox'
+    Assert-Condition ($freshAgyConfig.userSettings.globalPermissionGrants.allow -contains 'command(*)') 'Fresh Antigravity config lacks globalPermissionGrants allow rules'
+    Assert-Condition ($freshAgyConfig.userSettings.globalPermissionGrants.deny -contains 'command(gh repo delete)') 'Fresh Antigravity config lacks globalPermissionGrants deny rules'
+    Assert-Condition ($freshAgyConfig.userSettings.globalPermissionGrants.deny -contains 'command(git reset --hard)') 'Fresh Antigravity config lacks git reset --hard deny guard'
 
     $freshHash = (Get-FileHash -LiteralPath $freshConfigPath).Hash
     $freshAgySettingsHash = (Get-FileHash -LiteralPath $freshAgySettingsPath).Hash
@@ -303,7 +311,8 @@ fast_mode = true
     $env:CODEX_HOME = $agyOnlyCodex
     $env:GEMINI_HOME = $agyOnlyGemini
     $env:AGENTS_HOME = $agyOnlyAgents
-    & (Join-Path $repoRoot 'scripts/install.ps1') -Antigravity | Out-Null
+    $agyOnlyOut = (& (Join-Path $repoRoot 'scripts/install.ps1') -Antigravity) -join "`n"
+    Assert-Condition ($agyOnlyOut -like '*already installed: Node.js*') '-Antigravity did not report detected Node.js'
     Assert-Condition (-not (Test-Path -LiteralPath $agyOnlyCodex)) '-Antigravity created CODEX_HOME'
     Assert-Link (Join-Path $agyOnlyGemini 'AGENTS.md') (Join-Path $repoRoot 'codex-home/AGENTS.md')
     Assert-Condition (Test-Path -LiteralPath (Join-Path (Join-Path $agyOnlyGemini 'antigravity-cli') 'settings.json') -PathType Leaf) '-Antigravity did not create settings.json'
@@ -445,6 +454,72 @@ fast_mode = true
         (Get-Content -LiteralPath $pluginsRootInstructionsPath -Raw).Trim() -eq 'keep gemini instructions' -and
         (Get-Item -LiteralPath $pluginsRootInstructionsPath).LinkType -ne 'SymbolicLink'
     ) 'Invalid Antigravity plugins root changed instructions'
+
+    # Verify missing Node.js emits a usage-monitor warning without failing install.
+    # Run in a clean child PowerShell process so session aliases/functions cannot shadow node.
+    $nodeExts = @('', '.ps1')
+    if ($env:PATHEXT) {
+        $nodeExts += @($env:PATHEXT -split ';' | Where-Object { $_ })
+    }
+    else {
+        $nodeExts += @('.com', '.exe', '.bat', '.cmd')
+    }
+    $nodeExts = @($nodeExts | Select-Object -Unique)
+    $filteredPath = @(
+        ($env:PATH -split [System.IO.Path]::PathSeparator) |
+            Where-Object {
+                $entry = $_.Trim().Trim('"')
+                if (-not $entry) { return $false }
+                foreach ($ext in $nodeExts) {
+                    if (Test-Path -LiteralPath (Join-Path $entry "node$ext") -PathType Leaf) {
+                        return $false
+                    }
+                }
+                return $true
+            }
+    ) -join [System.IO.Path]::PathSeparator
+    $missingNodeScript = Join-Path $taskTestRoot 'check-missing-node.ps1'
+    $previousInstallScriptEnv = [Environment]::GetEnvironmentVariable('TITSTACK_TEST_INSTALL_SCRIPT', 'Process')
+    [System.IO.File]::WriteAllText(
+        $missingNodeScript,
+        @'
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$existingNode = Get-Command node -ErrorAction SilentlyContinue
+if ($null -ne $existingNode) {
+    throw "Expected node to be unavailable for missing-Node test, but found: $existingNode"
+}
+$nodeWarnings = $null
+& $env:TITSTACK_TEST_INSTALL_SCRIPT -DryRun -Antigravity -WarningVariable nodeWarnings -WarningAction SilentlyContinue | Out-Null
+$nodeWarningText = ($nodeWarnings | ForEach-Object { $_.ToString() }) -join "`n"
+if ($nodeWarningText -notlike '*Node.js (22.5+) was not found on PATH; usage-monitor in Antigravity CLI requires node on PATH*') {
+    throw "Missing node did not emit expected usage-monitor warning. Got: $nodeWarningText"
+}
+'@,
+        [System.Text.UTF8Encoding]::new($false)
+    )
+    $env:GEMINI_HOME = $testGeminiHome
+    try {
+        $env:PATH = $filteredPath
+        $env:TITSTACK_TEST_INSTALL_SCRIPT = Join-Path $repoRoot 'scripts/install.ps1'
+        $psExe = (Get-Process -Id $PID).Path
+        if (-not $psExe) {
+            $psExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell' }
+        }
+        $global:LASTEXITCODE = 0
+        & $psExe -NoProfile -NonInteractive -File $missingNodeScript
+        Assert-Condition ($LASTEXITCODE -eq 0) 'Missing-Node isolated check failed'
+    }
+    finally {
+        $env:PATH = $previousPath
+        if ($null -eq $previousInstallScriptEnv) {
+            Remove-Item Env:TITSTACK_TEST_INSTALL_SCRIPT -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:TITSTACK_TEST_INSTALL_SCRIPT = $previousInstallScriptEnv
+        }
+        Remove-Item -LiteralPath $missingNodeScript -Force -ErrorAction SilentlyContinue
+    }
 
     # Verify Antigravity CLI and Desktop App detection and automatic installation.
     Remove-Item Function:\agy -ErrorAction SilentlyContinue
@@ -621,10 +696,18 @@ finally {
         $env:AGY_PROC_TEST_LOG = $previousProcTestLog
     }
 
+    if ($null -eq $previousPath) {
+        Remove-Item Env:PATH -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:PATH = $previousPath
+    }
+
     Remove-Item Function:\codex -ErrorAction SilentlyContinue
     Remove-Item Function:\git -ErrorAction SilentlyContinue
     Remove-Item Function:\agy -ErrorAction SilentlyContinue
     Remove-Item Function:\antigravity -ErrorAction SilentlyContinue
+    Remove-Item Function:\node -ErrorAction SilentlyContinue
     Remove-Item Function:\Invoke-WebRequest -ErrorAction SilentlyContinue
     Remove-Item Function:\Start-Process -ErrorAction SilentlyContinue
 

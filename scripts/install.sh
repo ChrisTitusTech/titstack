@@ -63,6 +63,7 @@ agy_plugin_lock_path=""
 agy_cli_installer_script=""
 agy_app_staging_dir=""
 agy_app_mount_dir=""
+agy_desktop_tmp_file=""
 
 if "$install_plugins"; then
   if [[ ! -f "$plugin_manifest" ]]; then
@@ -115,6 +116,9 @@ cleanup() {
   fi
   if [[ -z "$agy_app_mount_dir" && -n "$agy_app_staging_dir" && -d "$agy_app_staging_dir" ]]; then
     rm -rf -- "$agy_app_staging_dir"
+  fi
+  if [[ -n "$agy_desktop_tmp_file" && -f "$agy_desktop_tmp_file" ]]; then
+    rm -f -- "$agy_desktop_tmp_file"
   fi
   release_plugin_lock
 }
@@ -1068,6 +1072,342 @@ install_antigravity_app() {
   fi
 }
 
+has_antigravity_plugin() {
+  local target_name="$1"
+  local i
+
+  for ((i = 0; i < ${#agy_plugin_names[@]}; i++)); do
+    if [[ "${agy_plugin_names[$i]}" == "$target_name" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+patch_desktop_exec_for_cdp() {
+  local desktop_file="$1"
+  local line
+  local trimmed
+  local prefix
+  local body
+  local before
+  local after
+  local len
+  local pos
+  local ch
+  local tok_start
+  local quote
+  local is_quoted
+  local unquoted
+  local tok_starts=()
+  local tok_values=()
+  local tok_quoted=()
+  local saw_env
+  local skip_next
+  local bin_idx
+  local exec_bin
+  local has_cdp
+  local insert_at
+  local first_field_code_idx
+  local orig_mode=""
+  local i
+  local changed=false
+  local output_lines=()
+
+  [[ -f "$desktop_file" && ! -L "$desktop_file" ]] || return 0
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ "$line" =~ ^([[:space:]]*Exec[[:space:]]*=)(.*)$ ]]; then
+      prefix="${BASH_REMATCH[1]}"
+      body="${BASH_REMATCH[2]}"
+      trimmed="${body#"${body%%[![:space:]]*}"}"
+      trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
+
+      tok_starts=()
+      tok_values=()
+      tok_quoted=()
+      len=${#trimmed}
+      pos=0
+      while ((pos < len)); do
+        while ((pos < len)) && [[ "${trimmed:pos:1}" == [[:space:]] ]]; do
+          pos=$((pos + 1))
+        done
+        ((pos < len)) || break
+        tok_start=$pos
+        quote=""
+        is_quoted=false
+        unquoted=""
+        while ((pos < len)); do
+          ch="${trimmed:pos:1}"
+          if [[ "$quote" == '"' ]]; then
+            if [[ "$ch" == "\\" ]] && ((pos + 1 < len)); then
+              pos=$((pos + 1))
+              unquoted+="${trimmed:pos:1}"
+              pos=$((pos + 1))
+            elif [[ "$ch" == '"' ]]; then
+              quote=""
+              pos=$((pos + 1))
+            else
+              unquoted+="$ch"
+              pos=$((pos + 1))
+            fi
+          elif [[ "$quote" == "'" ]]; then
+            if [[ "$ch" == "'" ]]; then
+              quote=""
+              pos=$((pos + 1))
+            else
+              unquoted+="$ch"
+              pos=$((pos + 1))
+            fi
+          else
+            if [[ "$ch" == [[:space:]] ]]; then
+              break
+            elif [[ "$ch" == '"' || "$ch" == "'" ]]; then
+              quote="$ch"
+              is_quoted=true
+              pos=$((pos + 1))
+            elif [[ "$ch" == "\\" ]] && ((pos + 1 < len)); then
+              is_quoted=true
+              pos=$((pos + 1))
+              unquoted+="${trimmed:pos:1}"
+              pos=$((pos + 1))
+            else
+              unquoted+="$ch"
+              pos=$((pos + 1))
+            fi
+          fi
+        done
+        tok_starts+=("$tok_start")
+        tok_values+=("$unquoted")
+        tok_quoted+=("$is_quoted")
+      done
+
+      saw_env=false
+      skip_next=false
+      bin_idx=-1
+      exec_bin=""
+      for ((i = 0; i < ${#tok_values[@]}; i++)); do
+        unquoted="${tok_values[$i]}"
+        if "$skip_next"; then
+          skip_next=false
+          continue
+        fi
+        if ! "$saw_env" && { [[ "$unquoted" == "env" || "$unquoted" == */env ]]; }; then
+          saw_env=true
+          continue
+        fi
+        if "$saw_env"; then
+          if [[ "$unquoted" == "-u" || "$unquoted" == "--unset" || "$unquoted" == "-C" || "$unquoted" == "--chdir" ]]; then
+            skip_next=true
+            continue
+          fi
+          if [[ "$unquoted" == "--" ]]; then
+            saw_env=false
+            continue
+          fi
+          if [[ "$unquoted" == -* || "$unquoted" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+            continue
+          fi
+        fi
+        if [[ "$unquoted" != -* ]]; then
+          bin_idx=$i
+          exec_bin="$unquoted"
+        fi
+        break
+      done
+
+      if [[ -n "$exec_bin" && "$exec_bin" != */* ]]; then
+        exec_bin="$(type -P -- "$exec_bin" 2>/dev/null || true)"
+      fi
+
+      has_cdp=false
+      if ((bin_idx >= 0)); then
+        for ((i = bin_idx + 1; i < ${#tok_values[@]}; i++)); do
+          unquoted="${tok_values[$i]}"
+          if [[ "$unquoted" == "--" ]]; then
+            break
+          fi
+          if [[ "$unquoted" == "--remote-debugging-port" || "$unquoted" == --remote-debugging-port=* ]]; then
+            has_cdp=true
+            break
+          fi
+        done
+      fi
+
+      if ((bin_idx >= 0)) &&
+        [[ "$trimmed" != *antigravity-ide* ]] &&
+        { [[ -z "$exec_bin" ]] || ! is_antigravity_ide_binary "$exec_bin"; } &&
+        ! "$has_cdp"; then
+        insert_at=-1
+        for ((i = bin_idx + 1; i < ${#tok_values[@]}; i++)); do
+          if [[ "${tok_values[$i]}" == "--" ]]; then
+            insert_at="${tok_starts[$i]}"
+            break
+          fi
+        done
+        if ((insert_at < 0)); then
+          first_field_code_idx=-1
+          for ((i = ${#tok_values[@]} - 1; i > bin_idx; i--)); do
+            if [[ "${tok_quoted[$i]}" == false && "${tok_values[$i]}" =~ ^%[fFuUdDnNickvm]$ ]]; then
+              first_field_code_idx=$i
+            else
+              break
+            fi
+          done
+          if ((first_field_code_idx >= 0)); then
+            insert_at="${tok_starts[$first_field_code_idx]}"
+          fi
+        fi
+        if ((insert_at >= 0)); then
+          before="${trimmed:0:insert_at}"
+          before="${before%"${before##*[![:space:]]}"}"
+          after="${trimmed:insert_at}"
+          line="${prefix}${before} --remote-debugging-port=0 ${after}"
+        else
+          line="${prefix}${trimmed} --remote-debugging-port=0"
+        fi
+        changed=true
+      fi
+    fi
+    output_lines+=("$line")
+  done <"$desktop_file"
+
+  if ! "$changed"; then
+    return 0
+  fi
+
+  if "$dry_run"; then
+    printf '+ add --remote-debugging-port=0 to %q\n' "$desktop_file"
+    printf 'would configure: Antigravity desktop launcher (%s)\n' "$desktop_file"
+    return 0
+  fi
+
+  if ! orig_mode="$(stat -c '%a' -- "$desktop_file" 2>/dev/null || stat -f '%Lp' -- "$desktop_file" 2>/dev/null)" || [[ -z "$orig_mode" ]]; then
+    printf 'error: failed to read mode of desktop entry %s\n' "$desktop_file" >&2
+    exit 1
+  fi
+  agy_desktop_tmp_file="$(mktemp "$(dirname "$desktop_file")/.titstack-desktop.XXXXXX")"
+  if ! cp -p -- "$desktop_file" "$agy_desktop_tmp_file" ||
+    ! chmod u+w -- "$agy_desktop_tmp_file" ||
+    ! printf '%s\n' "${output_lines[@]}" >"$agy_desktop_tmp_file" ||
+    ! chmod -- "$orig_mode" "$agy_desktop_tmp_file" ||
+    ! mv -f -- "$agy_desktop_tmp_file" "$desktop_file"; then
+    rm -f -- "$agy_desktop_tmp_file"
+    agy_desktop_tmp_file=""
+    printf 'error: failed to update desktop entry %s\n' "$desktop_file" >&2
+    exit 1
+  fi
+  agy_desktop_tmp_file=""
+  printf 'configured: Antigravity desktop launcher (%s)\n' "$desktop_file"
+}
+
+configure_antigravity_desktop_cdp() {
+  local apps_dirs=()
+  local xdg_data_home=""
+  local xdg_apps_dir=""
+  local default_apps_dir="${HOME%/}/.local/share/applications"
+  local apps_dir
+  local desktop_name
+
+  [[ "$(uname -s)" == "Linux" ]] || return 0
+  has_antigravity_plugin "usage-monitor" || return 0
+
+  if [[ "${XDG_DATA_HOME:-}" == /* ]]; then
+    xdg_data_home="${XDG_DATA_HOME%/}"
+    xdg_apps_dir="${xdg_data_home}/applications"
+    apps_dirs+=("$xdg_apps_dir")
+  fi
+  if [[ "$xdg_apps_dir" != "$default_apps_dir" ]]; then
+    apps_dirs+=("$default_apps_dir")
+  fi
+
+  for apps_dir in "${apps_dirs[@]}"; do
+    for desktop_name in antigravity-app.desktop antigravity.desktop; do
+      patch_desktop_exec_for_cdp "$apps_dir/$desktop_name"
+    done
+  done
+}
+
+is_supported_node_version() {
+  local node_bin="$1"
+  local raw_version=""
+  local version=""
+  local major=""
+  local minor=""
+
+  raw_version="$("$node_bin" -v 2>/dev/null || true)"
+  raw_version="${raw_version#v}"
+  version="${raw_version%%[[:space:]]*}"
+  if [[ ! "$version" =~ ^([0-9]+)\.([0-9]+) ]]; then
+    return 1
+  fi
+  major="${BASH_REMATCH[1]}"
+  minor="${BASH_REMATCH[2]}"
+  ((10#$major > 22 || (10#$major == 22 && 10#$minor >= 5)))
+}
+
+install_usage_monitor_runtime() {
+  local detected_node=""
+  local brew_prefix=""
+  local brew_node=""
+  local node_version=""
+
+  has_antigravity_plugin "usage-monitor" || return 0
+
+  if detected_node="$(command -v node 2>/dev/null)" && [[ -f "$detected_node" && -x "$detected_node" ]]; then
+    if is_supported_node_version "$detected_node"; then
+      printf 'already installed: Node.js (%s)\n' "$detected_node"
+    else
+      node_version="$("$detected_node" -v 2>/dev/null || printf 'unknown')"
+      printf 'warning: Node.js 22.5+ is recommended for usage-monitor; found %s (%s)\n' "$node_version" "$detected_node" >&2
+    fi
+    return 0
+  fi
+
+  if command -v brew >/dev/null 2>&1; then
+    brew_prefix="$(brew --prefix 2>/dev/null || true)"
+    brew_node="$brew_prefix/bin/node"
+    if [[ -n "$brew_prefix" && -f "$brew_node" && -x "$brew_node" ]]; then
+      if is_supported_node_version "$brew_node"; then
+        printf 'already installed: Node.js (%s)\n' "$brew_node"
+      else
+        node_version="$("$brew_node" -v 2>/dev/null || printf 'unknown')"
+        printf 'warning: Node.js 22.5+ is recommended for usage-monitor; found %s (%s)\n' "$node_version" "$brew_node" >&2
+      fi
+      printf 'warning: add %s/bin to PATH so usage-monitor works in Antigravity CLI\n' "$brew_prefix" >&2
+      return 0
+    fi
+    run brew install node
+    if "$dry_run"; then
+      printf 'would install: Node.js (for usage-monitor)\n'
+      return 0
+    fi
+    if detected_node="$(command -v node 2>/dev/null)" && [[ -f "$detected_node" && -x "$detected_node" ]]; then
+      if is_supported_node_version "$detected_node"; then
+        printf 'installed: Node.js (%s)\n' "$detected_node"
+      else
+        node_version="$("$detected_node" -v 2>/dev/null || printf 'unknown')"
+        printf 'warning: Node.js 22.5+ is recommended for usage-monitor; found %s (%s)\n' "$node_version" "$detected_node" >&2
+      fi
+      return 0
+    fi
+    if [[ -n "$brew_prefix" && -f "$brew_node" && -x "$brew_node" ]]; then
+      if is_supported_node_version "$brew_node"; then
+        printf 'installed: Node.js (%s)\n' "$brew_node"
+      else
+        node_version="$("$brew_node" -v 2>/dev/null || printf 'unknown')"
+        printf 'warning: Node.js 22.5+ is recommended for usage-monitor; found %s (%s)\n' "$node_version" "$brew_node" >&2
+      fi
+      printf 'warning: add %s/bin to PATH so usage-monitor works in Antigravity CLI\n' "$brew_prefix" >&2
+      return 0
+    fi
+    printf 'warning: Homebrew installed node, but node was not detected on PATH; usage-monitor in Antigravity CLI requires Node.js on PATH\n' >&2
+    return 0
+  fi
+
+  printf 'warning: Node.js (22.5+) was not found on PATH; usage-monitor in Antigravity CLI requires node on PATH\n' >&2
+}
+
 # Validate or render all managed config targets before changing any files.
 codex_config_target="$codex_home/config.toml"
 agy_settings_target="$gemini_home/antigravity-cli/settings.json"
@@ -1253,6 +1593,8 @@ fi
 if "$install_antigravity"; then
   install_antigravity_cli
   install_antigravity_app
+  configure_antigravity_desktop_cdp
+  install_usage_monitor_runtime
 fi
 
 if "$dry_run"; then

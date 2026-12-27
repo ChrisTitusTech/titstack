@@ -227,6 +227,21 @@ else:
         errors.append("antigravity-home/config.json nonWorkspaceFileAccessPolicy must be AGENT_SETTING_POLICY_ALLOW")
     if user_settings.get("enableTerminalSandbox") is not False:
         errors.append("antigravity-home/config.json enableTerminalSandbox must be false")
+    grants = user_settings.get("globalPermissionGrants")
+    if not isinstance(grants, dict):
+        errors.append("antigravity-home/config.json userSettings.globalPermissionGrants must be an object")
+    else:
+        for bucket in ("allow", "ask", "deny"):
+            for rule in grants.get(bucket, []):
+                if not isinstance(rule, str) or not rule_re.match(rule):
+                    errors.append(f"invalid globalPermissionGrants rule in {bucket}: {rule!r}")
+        if isinstance(perms, dict):
+            for bucket in ("allow", "deny"):
+                if grants.get(bucket) != perms.get(bucket):
+                    errors.append(
+                        f"antigravity-home/config.json userSettings.globalPermissionGrants.{bucket} "
+                        f"must match antigravity-home/settings.json permissions.{bucket}"
+                    )
     for forbidden_key in ("remoteControlHostname", "permissionGrantsV2Migrated", "sandboxEnabledAtV2Migration"):
         if forbidden_key in user_settings:
             errors.append(f"antigravity-home/config.json userSettings must not contain {forbidden_key}")
@@ -339,7 +354,8 @@ fi
 
 if command -v git >/dev/null 2>&1 &&
   git -C "$repo_root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  if git -C "$repo_root" ls-files | grep -Eq '(^|/)(auth\.json|history\.jsonl|installation_id|.*\.sqlite(-shm|-wal)?)$'; then
+  tracked_files="$(git -C "$repo_root" ls-files)"
+  if grep -Eq '(^|/)(auth\.json|history\.jsonl|installation_id|.*\.sqlite(-shm|-wal)?)$' <<<"$tracked_files"; then
     fail "tracked Codex runtime or credential files detected"
   fi
 fi

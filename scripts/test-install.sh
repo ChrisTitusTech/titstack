@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-unset HOMEBREW_CASK_OPTS CUSTOM_TEST_APPIMAGE_DIR
+unset HOMEBREW_CASK_OPTS CUSTOM_TEST_APPIMAGE_DIR XDG_DATA_HOME
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 task_test_root="$(mktemp -d "${TMPDIR:-/tmp}/titstack-install-test.XXXXXX")"
@@ -73,6 +73,14 @@ cat >"$fake_bin/antigravity" <<'EOF'
 exit 0
 EOF
 chmod +x "$fake_bin/antigravity"
+cat >"$fake_bin/node" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-v" || "${1:-}" == "--version" ]]; then
+  printf 'v22.5.0\n'
+fi
+exit 0
+EOF
+chmod +x "$fake_bin/node"
 mkdir -p "$test_user_home/Applications/Antigravity.app/Contents/MacOS"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$test_user_home/Applications/Antigravity.app/Contents/MacOS/Antigravity"
 chmod +x "$test_user_home/Applications/Antigravity.app/Contents/MacOS/Antigravity"
@@ -324,6 +332,8 @@ assert nested_repo in settings["trustedWorkspaces"]
 assert app_config["userSettings"]["permissionPreset"] == "AGENT_PERMISSION_PRESET_TURBO"
 assert app_config["userSettings"]["nonWorkspaceFileAccessPolicy"] == "AGENT_SETTING_POLICY_ALLOW"
 assert app_config["userSettings"]["enableTerminalSandbox"] is False
+assert app_config["userSettings"]["globalPermissionGrants"]["allow"] == settings["permissions"]["allow"]
+assert app_config["userSettings"]["globalPermissionGrants"]["deny"] == settings["permissions"]["deny"]
 PY
 fi
 cp "$plugin_codex_home/config.toml" "$task_test_root/fresh-config.toml"
@@ -491,7 +501,7 @@ clean_path=""
 IFS=':' read -r -a path_entries <<<"$base_path"
 for path_entry in "${path_entries[@]}"; do
   [[ -n "$path_entry" ]] || continue
-  if [[ -x "$path_entry/agy" || -x "$path_entry/antigravity" || -x "$path_entry/antigravity-app" || -x "$path_entry/brew" ]]; then
+  if [[ -x "$path_entry/agy" || -x "$path_entry/antigravity" || -x "$path_entry/antigravity-app" || -x "$path_entry/brew" || -x "$path_entry/node" ]]; then
     if [[ ! -x "$path_entry/bash" && ! -x "$path_entry/sh" ]]; then
       continue
     fi
@@ -526,6 +536,7 @@ if "$can_test_missing_cli" && "$can_test_missing_app"; then
   bootstrap_bin="$task_test_root/bootstrap bin"
   mkdir -p "$bootstrap_bin"
   cp "$fake_bin/git" "$bootstrap_bin/git"
+  cp "$fake_bin/node" "$bootstrap_bin/node"
 
   case "$host_os:$host_arch" in
     Linux:x86_64 | Linux:amd64)
@@ -695,8 +706,8 @@ EOF
         assert_link "$missing_home/.local/bin/antigravity" "$missing_home/.local/share/antigravity/antigravity-app"
         [[ -f "$missing_home/.local/share/applications/antigravity.desktop" ]] ||
           fail "installer did not create Antigravity desktop entry on Linux"
-        grep -Fqx "Exec=\"$missing_home/.local/bin/antigravity\" %U" "$missing_home/.local/share/applications/antigravity.desktop" ||
-          fail "installer did not quote Exec path in Antigravity desktop entry"
+        grep -Fqx "Exec=\"$missing_home/.local/bin/antigravity\" --remote-debugging-port=0 %U" "$missing_home/.local/share/applications/antigravity.desktop" ||
+          fail "installer did not configure --remote-debugging-port=0 in Antigravity desktop entry"
         if [[ -n "$python_cmd" ]]; then
           [[ -f "$missing_home/.local/share/antigravity/antigravity.png" ]] ||
             fail "installer did not extract Antigravity desktop icon PNG on Linux"
@@ -747,9 +758,15 @@ if [[ -n "${AGY_BREW_TEST_LOG:-}" ]]; then
   printf '%s\n' "$*" >>"$AGY_BREW_TEST_LOG"
 fi
 if [[ "${1:-}" == "install" && "${2:-}" == "--cask" && "${3:-}" == "antigravity" ]]; then
-  mkdir -p "$HOME/Applications"
+  mkdir -p "$HOME/Applications" "$HOME/.local/share/applications"
   printf '#!/usr/bin/env bash\nexit 0\n' >"$HOME/Applications/Antigravity.AppImage"
   chmod +x "$HOME/Applications/Antigravity.AppImage"
+  cat >"$HOME/.local/share/applications/antigravity-app.desktop" <<DESKTOP_EOF
+[Desktop Entry]
+Name=Antigravity App
+Exec=env DESKTOPINTEGRATION=1 $HOME/Applications/Antigravity.AppImage --no-sandbox %U
+Type=Application
+DESKTOP_EOF
 fi
 EOF
       chmod +x "$brew_bin/brew"
@@ -780,6 +797,10 @@ EOF
       [[ ! -e "$brew_curl_log" ]] || fail "installer invoked curl when Homebrew was available"
       grep -Fq "installed: Antigravity App ($brew_home/Applications/Antigravity.AppImage)" <<<"$brew_install_out" ||
         fail "installer did not report Homebrew-installed Antigravity App"
+      grep -Fqx "Exec=env DESKTOPINTEGRATION=1 $brew_home/Applications/Antigravity.AppImage --no-sandbox --remote-debugging-port=0 %U" \
+        "$brew_home/.local/share/applications/antigravity-app.desktop" ||
+        fail "installer did not add --remote-debugging-port=0 to Homebrew desktop launcher"
+      cp "$brew_home/.local/share/applications/antigravity-app.desktop" "$task_test_root/brew-desktop-after.desktop"
 
       brew_repeat_log="$task_test_root/brew-repeat.log"
       brew_repeat_out="$(
@@ -791,6 +812,119 @@ EOF
       [[ ! -e "$brew_repeat_log" ]] || fail "repeat install invoked brew after AppImage was installed"
       grep -Fq "already installed: Antigravity App ($brew_home/Applications/Antigravity.AppImage)" <<<"$brew_repeat_out" ||
         fail "repeat install did not detect Homebrew-installed Antigravity AppImage"
+      cmp "$task_test_root/brew-desktop-after.desktop" "$brew_home/.local/share/applications/antigravity-app.desktop" ||
+        fail "repeat install modified already-configured Antigravity desktop launcher"
+
+      # Existing Linux desktop launcher patching respects --dry-run, handles XDG_DATA_HOME,
+      # and skips Antigravity IDE launchers (both antigravity-ide and IDE binaries named antigravity).
+      cdp_home="$task_test_root/cdp home"
+      cdp_xdg="$task_test_root/cdp xdg"
+      cdp_ide_dir="$task_test_root/cdp ide"
+      mkdir -p "$cdp_home/.local/share/applications" "$cdp_home/.local/bin" \
+        "$cdp_xdg/applications" "$cdp_ide_dir/resources/app"
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$cdp_home/.local/bin/agy"
+      chmod +x "$cdp_home/.local/bin/agy"
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$cdp_home/.local/bin/antigravity-app"
+      chmod +x "$cdp_home/.local/bin/antigravity-app"
+      printf '{}\n' >"$cdp_ide_dir/resources/app/product.json"
+      printf '#!/usr/bin/env bash\nexit 0\n' >"$cdp_ide_dir/antigravity"
+      chmod +x "$cdp_ide_dir/antigravity"
+      cat >"$cdp_home/.local/share/applications/antigravity-app.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity App
+Exec=env DESKTOPINTEGRATION=1 /opt/Antigravity.AppImage --no-sandbox %U
+Type=Application
+EOF
+      cat >"$cdp_home/.local/share/applications/antigravity.desktop" <<EOF
+[Desktop Entry]
+Name=Antigravity IDE
+Exec="$cdp_ide_dir/antigravity" %U
+Type=Application
+EOF
+      cat >"$cdp_xdg/applications/antigravity-app.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity App XDG
+Exec=/opt/Antigravity.AppImage -- %U
+Type=Application
+EOF
+      chmod 444 "$cdp_xdg/applications/antigravity-app.desktop"
+      cp "$cdp_home/.local/share/applications/antigravity-app.desktop" "$task_test_root/cdp-before.desktop"
+      cp "$cdp_home/.local/share/applications/antigravity.desktop" "$task_test_root/cdp-ide-before.desktop"
+      cdp_dry_out="$(
+        PATH="$bootstrap_path" HOME="$cdp_home" XDG_DATA_HOME="$cdp_xdg/" \
+          CODEX_HOME="$task_test_root/cdp codex" GEMINI_HOME="$task_test_root/cdp gemini" AGENTS_HOME="$task_test_root/cdp agents" \
+          "$repo_root/scripts/install.sh" --dry-run --antigravity
+      )"
+      grep -Fq "would configure: Antigravity desktop launcher ($cdp_home/.local/share/applications/antigravity-app.desktop)" <<<"$cdp_dry_out" ||
+        fail "dry-run did not report desktop launcher CDP configuration"
+      grep -Fq "would configure: Antigravity desktop launcher ($cdp_xdg/applications/antigravity-app.desktop)" <<<"$cdp_dry_out" ||
+        fail "dry-run did not report XDG_DATA_HOME desktop launcher CDP configuration"
+      cmp "$task_test_root/cdp-before.desktop" "$cdp_home/.local/share/applications/antigravity-app.desktop" ||
+        fail "dry-run modified Antigravity desktop launcher"
+
+      PATH="$bootstrap_path" HOME="$cdp_home" XDG_DATA_HOME="$cdp_xdg/" \
+        CODEX_HOME="$task_test_root/cdp codex" GEMINI_HOME="$task_test_root/cdp gemini" AGENTS_HOME="$task_test_root/cdp agents" \
+        "$repo_root/scripts/install.sh" --antigravity >/dev/null
+      cmp "$task_test_root/cdp-ide-before.desktop" "$cdp_home/.local/share/applications/antigravity.desktop" ||
+        fail "installer modified Antigravity IDE desktop launcher"
+      grep -Fqx 'Exec=/opt/Antigravity.AppImage --remote-debugging-port=0 -- %U' \
+        "$cdp_xdg/applications/antigravity-app.desktop" ||
+        fail "installer did not patch read-only XDG_DATA_HOME desktop launcher before --"
+      cdp_xdg_mode="$(stat -c '%a' -- "$cdp_xdg/applications/antigravity-app.desktop")"
+      [[ "$cdp_xdg_mode" == "444" ]] ||
+        fail "installer changed mode of read-only XDG_DATA_HOME desktop launcher (expected 444, got $cdp_xdg_mode)"
+      chmod u+w -- "$cdp_xdg/applications/antigravity-app.desktop"
+
+      # Bare executable names resolve via PATH for IDE detection, and quoted " -- " is never split.
+      cat >"$cdp_home/.local/share/applications/antigravity.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity IDE Bare
+Exec=antigravity %U
+Type=Application
+EOF
+      cp "$cdp_home/.local/share/applications/antigravity.desktop" "$task_test_root/cdp-ide-bare-before.desktop"
+      cat >"$cdp_xdg/applications/antigravity-app.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity App Quoted Dash
+Exec="/home/user -- apps/.local/bin/antigravity" %U
+Type=Application
+EOF
+      PATH="$cdp_ide_dir:$bootstrap_path" HOME="$cdp_home" XDG_DATA_HOME="$cdp_xdg" \
+        CODEX_HOME="$task_test_root/cdp codex" GEMINI_HOME="$task_test_root/cdp gemini" AGENTS_HOME="$task_test_root/cdp agents" \
+        "$repo_root/scripts/install.sh" --antigravity >/dev/null
+      cmp "$task_test_root/cdp-ide-bare-before.desktop" "$cdp_home/.local/share/applications/antigravity.desktop" ||
+        fail "installer modified bare-name Antigravity IDE desktop launcher resolved from PATH"
+      grep -Fqx 'Exec="/home/user -- apps/.local/bin/antigravity" --remote-debugging-port=0 %U' \
+        "$cdp_xdg/applications/antigravity-app.desktop" ||
+        fail "installer corrupted quoted executable path containing --"
+
+      # Flags after unquoted -- do not suppress CDP injection before --.
+      cat >"$cdp_xdg/applications/antigravity-app.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity App Post-Separator Flag
+Exec=/opt/Antigravity.AppImage -- --remote-debugging-port=9222
+Type=Application
+EOF
+      PATH="$cdp_ide_dir:$bootstrap_path" HOME="$cdp_home" XDG_DATA_HOME="$cdp_xdg" \
+        CODEX_HOME="$task_test_root/cdp codex" GEMINI_HOME="$task_test_root/cdp gemini" AGENTS_HOME="$task_test_root/cdp agents" \
+        "$repo_root/scripts/install.sh" --antigravity >/dev/null
+      grep -Fqx 'Exec=/opt/Antigravity.AppImage --remote-debugging-port=0 -- --remote-debugging-port=9222' \
+        "$cdp_xdg/applications/antigravity-app.desktop" ||
+        fail "installer skipped CDP injection because of --remote-debugging-port after unquoted --"
+
+      # Quoted "--" separator is still decoded and honored as an argument separator.
+      cat >"$cdp_xdg/applications/antigravity-app.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity App Quoted Separator
+Exec=/opt/Antigravity.AppImage "--" %U
+Type=Application
+EOF
+      PATH="$cdp_ide_dir:$bootstrap_path" HOME="$cdp_home" XDG_DATA_HOME="$cdp_xdg" \
+        CODEX_HOME="$task_test_root/cdp codex" GEMINI_HOME="$task_test_root/cdp gemini" AGENTS_HOME="$task_test_root/cdp agents" \
+        "$repo_root/scripts/install.sh" --antigravity >/dev/null
+      grep -Fqx 'Exec=/opt/Antigravity.AppImage --remote-debugging-port=0 "--" %U' \
+        "$cdp_xdg/applications/antigravity-app.desktop" ||
+        fail "installer did not insert --remote-debugging-port=0 before quoted \"--\" separator"
 
       # Custom HOMEBREW_CASK_OPTS --appimagedir (including spaces when quoted) works without Python
       # and is detected on rerun even when HOMEBREW_CASK_OPTS is unset via brew cask metadata.
@@ -806,6 +940,8 @@ EOF
           ln -s "$req_cmd_path" "$no_python_bin/$req_cmd"
         fi
       done
+      cp "$fake_bin/git" "$no_python_bin/git"
+      cp "$fake_bin/node" "$no_python_bin/node"
       if PATH="$brew_bin:$no_python_bin" command -v python3 >/dev/null 2>&1 ||
         PATH="$brew_bin:$no_python_bin" command -v python >/dev/null 2>&1; then
         fail "no-python test PATH unexpectedly contained Python"
@@ -910,6 +1046,127 @@ EOF
         fail "installer did not detect antigravity-app alongside Antigravity IDE"
     fi
   fi
+fi
+
+# Verify Node.js runtime handling for usage-monitor on both Linux and macOS (with and without brew).
+node_test_bin="$task_test_root/node test bin"
+mkdir -p "$node_test_bin"
+for req_cmd in bash sh env dirname basename uname date mkdir cp ln chmod rm mktemp cat readlink find sort grep mv tr sed; do
+  if req_cmd_path="$(PATH="$clean_path" command -v "$req_cmd" 2>/dev/null)"; then
+    ln -s "$req_cmd_path" "$node_test_bin/$req_cmd"
+  fi
+done
+cp "$fake_bin/git" "$node_test_bin/git"
+cp "$fake_bin/agy" "$node_test_bin/agy"
+cp "$fake_bin/antigravity" "$node_test_bin/antigravity"
+
+if ! PATH="$node_test_bin" command -v node >/dev/null 2>&1; then
+  node_warn_err="$task_test_root/node-warn.err"
+  PATH="$node_test_bin" HOME="$test_user_home" \
+    CODEX_HOME="$task_test_root/node warn codex" GEMINI_HOME="$task_test_root/node warn gemini" AGENTS_HOME="$task_test_root/node warn agents" \
+    "$repo_root/scripts/install.sh" --antigravity >/dev/null 2>"$node_warn_err"
+  grep -Fq 'Node.js (22.5+) was not found on PATH; usage-monitor in Antigravity CLI requires node on PATH' "$node_warn_err" ||
+    fail "missing node without brew did not print expected usage-monitor warning"
+
+  node_brew_bin="$task_test_root/node brew bin"
+  mkdir -p "$node_brew_bin"
+  node_brew_log="$task_test_root/node-brew.log"
+  cat >"$node_brew_bin/brew" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ -n "${AGY_NODE_BREW_LOG:-}" ]]; then
+  printf '%s\n' "$*" >>"$AGY_NODE_BREW_LOG"
+fi
+if [[ "${1:-}" == "install" && "${2:-}" == "node" ]]; then
+  cat >"$(dirname "$0")/node" <<'NODE_EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-v" || "${1:-}" == "--version" ]]; then
+  printf 'v22.5.0\n'
+fi
+exit 0
+NODE_EOF
+  chmod +x "$(dirname "$0")/node"
+elif [[ "${1:-}" == "--prefix" && -n "${AGY_NODE_BREW_PREFIX:-}" ]]; then
+  printf '%s\n' "$AGY_NODE_BREW_PREFIX"
+fi
+EOF
+  chmod +x "$node_brew_bin/brew"
+
+  # Outdated Node.js (< 22.5) on PATH and under brew --prefix/bin warns instead of reporting installed.
+  old_node_bin="$task_test_root/old node bin"
+  old_node_err="$task_test_root/old-node.err"
+  mkdir -p "$old_node_bin"
+  cat >"$old_node_bin/node" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "-v" || "${1:-}" == "--version" ]]; then
+  printf 'v20.18.0\n'
+fi
+exit 0
+EOF
+  chmod +x "$old_node_bin/node"
+  old_node_out="$(
+    PATH="$old_node_bin:$node_test_bin" HOME="$test_user_home" \
+      CODEX_HOME="$task_test_root/old node codex" GEMINI_HOME="$task_test_root/old node gemini" AGENTS_HOME="$task_test_root/old node agents" \
+      "$repo_root/scripts/install.sh" --antigravity 2>"$old_node_err"
+  )"
+  ! grep -Fq 'already installed: Node.js' <<<"$old_node_out" ||
+    fail "outdated Node.js on PATH was reported as already installed"
+  grep -Fq 'Node.js 22.5+ is recommended for usage-monitor; found v20.18.0' "$old_node_err" ||
+    fail "outdated Node.js on PATH did not emit version warning"
+
+  old_brew_prefix="$task_test_root/old brew prefix"
+  old_brew_err="$task_test_root/old-brew-node.err"
+  mkdir -p "$old_brew_prefix/bin"
+  cp "$old_node_bin/node" "$old_brew_prefix/bin/node"
+  old_brew_out="$(
+    PATH="$node_brew_bin:$node_test_bin" HOME="$test_user_home" \
+      AGY_NODE_BREW_PREFIX="$old_brew_prefix" \
+      CODEX_HOME="$task_test_root/old brew codex" GEMINI_HOME="$task_test_root/old brew gemini" AGENTS_HOME="$task_test_root/old brew agents" \
+      "$repo_root/scripts/install.sh" --antigravity 2>"$old_brew_err"
+  )"
+  ! grep -Fq 'already installed: Node.js' <<<"$old_brew_out" ||
+    fail "outdated Homebrew Node.js was reported as already installed"
+  grep -Fq 'Node.js 22.5+ is recommended for usage-monitor; found v20.18.0' "$old_brew_err" ||
+    fail "outdated Homebrew Node.js did not emit version warning"
+  grep -Fq "add $old_brew_prefix/bin to PATH" "$old_brew_err" ||
+    fail "outdated Homebrew Node.js did not emit PATH warning"
+
+  node_dry_out="$(
+    PATH="$node_brew_bin:$node_test_bin" HOME="$test_user_home" \
+      AGY_NODE_BREW_LOG="$node_brew_log" \
+      CODEX_HOME="$task_test_root/node brew codex" GEMINI_HOME="$task_test_root/node brew gemini" AGENTS_HOME="$task_test_root/node brew agents" \
+      "$repo_root/scripts/install.sh" --dry-run --antigravity
+  )"
+  grep -Fq '+ brew install node' <<<"$node_dry_out" ||
+    fail "dry-run did not report brew install node when node is missing"
+  grep -Fq 'would install: Node.js (for usage-monitor)' <<<"$node_dry_out" ||
+    fail "dry-run did not report missing Node.js for usage-monitor"
+  if [[ -e "$node_brew_log" ]] && grep -Eq '^install([[:space:]]|$)' "$node_brew_log"; then
+    fail "dry-run invoked brew install node"
+  fi
+  rm -f "$node_brew_log"
+
+  node_install_out="$(
+    PATH="$node_brew_bin:$node_test_bin" HOME="$test_user_home" \
+      AGY_NODE_BREW_LOG="$node_brew_log" \
+      CODEX_HOME="$task_test_root/node brew codex" GEMINI_HOME="$task_test_root/node brew gemini" AGENTS_HOME="$task_test_root/node brew agents" \
+      "$repo_root/scripts/install.sh" --antigravity
+  )"
+  grep -Fqx 'install node' "$node_brew_log" ||
+    fail "installer did not run brew install node when node is missing"
+  grep -Fq "installed: Node.js ($node_brew_bin/node)" <<<"$node_install_out" ||
+    fail "installer did not report Homebrew-installed Node.js"
+
+  rm -f "$node_brew_log"
+  node_repeat_out="$(
+    PATH="$node_brew_bin:$node_test_bin" HOME="$test_user_home" \
+      AGY_NODE_BREW_LOG="$node_brew_log" \
+      CODEX_HOME="$task_test_root/node brew codex" GEMINI_HOME="$task_test_root/node brew gemini" AGENTS_HOME="$task_test_root/node brew agents" \
+      "$repo_root/scripts/install.sh" --antigravity
+  )"
+  [[ ! -e "$node_brew_log" ]] || fail "repeat install invoked brew after node was installed"
+  grep -Fq "already installed: Node.js ($node_brew_bin/node)" <<<"$node_repeat_out" ||
+    fail "repeat install did not detect installed Node.js"
 fi
 
 printf 'installer integration test passed\n'

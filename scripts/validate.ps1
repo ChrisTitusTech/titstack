@@ -360,6 +360,21 @@ else:
         errors.append("antigravity-home/config.json nonWorkspaceFileAccessPolicy must be AGENT_SETTING_POLICY_ALLOW")
     if user_settings.get("enableTerminalSandbox") is not False:
         errors.append("antigravity-home/config.json enableTerminalSandbox must be false")
+    grants = user_settings.get("globalPermissionGrants")
+    if not isinstance(grants, dict):
+        errors.append("antigravity-home/config.json userSettings.globalPermissionGrants must be an object")
+    else:
+        for bucket in ("allow", "ask", "deny"):
+            for rule in grants.get(bucket, []):
+                if not isinstance(rule, str) or not rule_re.match(rule):
+                    errors.append(f"invalid globalPermissionGrants rule in {bucket}: {rule!r}")
+        if isinstance(perms, dict):
+            for bucket in ("allow", "deny"):
+                if grants.get(bucket) != perms.get(bucket):
+                    errors.append(
+                        f"antigravity-home/config.json userSettings.globalPermissionGrants.{bucket} "
+                        f"must match antigravity-home/settings.json permissions.{bucket}"
+                    )
     for forbidden_key in ("remoteControlHostname", "permissionGrantsV2Migrated", "sandboxEnabledAtV2Migration"):
         if forbidden_key in user_settings:
             errors.append(f"antigravity-home/config.json userSettings must not contain {forbidden_key}")

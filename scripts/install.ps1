@@ -660,6 +660,27 @@ function Install-AntigravityApp {
     Write-Output 'installed: Antigravity App'
 }
 
+function Test-UsageMonitorRuntime {
+    param(
+        [Parameter(Mandatory)]
+        [object[]] $Entries
+    )
+
+    $hasUsageMonitor = @($Entries | Where-Object { $_.Name -ceq 'usage-monitor' }).Count -gt 0
+    if (-not $hasUsageMonitor) {
+        return
+    }
+
+    $nodeCmd = Get-Command node -ErrorAction SilentlyContinue
+    if ($nodeCmd) {
+        $nodePath = if ($nodeCmd.Source) { $nodeCmd.Source } else { $nodeCmd.Name }
+        Write-Output "already installed: Node.js ($nodePath)"
+        return
+    }
+
+    Write-Warning 'Node.js (22.5+) was not found on PATH; usage-monitor in Antigravity CLI requires node on PATH'
+}
+
 # Validate or render all managed config targets before changing any files.
 $codexConfigTarget = Join-Path $codexHome 'config.toml'
 $agySettingsTarget = Join-Path (Join-Path $geminiHome 'antigravity-cli') 'settings.json'
@@ -800,6 +821,9 @@ if ($Plugins) {
 if ($installAntigravity) {
     Install-AntigravityCli
     Install-AntigravityApp
+    if ($agyPlugins.Count -gt 0) {
+        Test-UsageMonitorRuntime -Entries $agyPlugins.ToArray()
+    }
 }
 
 if ($DryRun) {
