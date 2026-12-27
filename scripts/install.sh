@@ -548,10 +548,66 @@ is_complete_macos_app_bundle() {
   }
 }
 
+brew_antigravity_appimage_path() {
+  local appimage_dir="$HOME/Applications"
+  local opts=()
+  local candidate
+  local py_cmd=""
+  local opt=""
+  local i
+  local next_is_dir=false
+  local parsed_dir=""
+  local tilde='~'
+
+  if [[ -n "${HOMEBREW_CASK_OPTS:-}" ]]; then
+    for candidate in python3 python; do
+      if command -v "$candidate" >/dev/null 2>&1; then
+        py_cmd="$candidate"
+        break
+      fi
+    done
+
+    if [[ -n "$py_cmd" ]]; then
+      while IFS= read -r -d '' opt; do
+        opts+=("$opt")
+      done < <("$py_cmd" -c 'import os, shlex, sys
+for token in shlex.split(os.environ.get("HOMEBREW_CASK_OPTS", "")):
+    sys.stdout.write(token + "\0")
+' 2>/dev/null || true)
+    else
+      read -r -a opts <<<"$HOMEBREW_CASK_OPTS"
+    fi
+
+    for ((i = 0; i < ${#opts[@]}; i++)); do
+      if "$next_is_dir"; then
+        parsed_dir="${opts[$i]}"
+        next_is_dir=false
+      elif [[ "${opts[$i]}" == --appimagedir=* ]]; then
+        parsed_dir="${opts[$i]#--appimagedir=}"
+      elif [[ "${opts[$i]}" == "--appimagedir" ]]; then
+        next_is_dir=true
+      fi
+    done
+    if [[ -n "$parsed_dir" ]]; then
+      appimage_dir="$parsed_dir"
+    fi
+  fi
+
+  if [[ "$appimage_dir" == "$tilde" ]]; then
+    appimage_dir="$HOME"
+  elif [[ "$appimage_dir" == "$tilde/"* ]]; then
+    appimage_dir="$HOME/${appimage_dir#"$tilde"/}"
+  fi
+
+  printf '%s/Antigravity.AppImage\n' "${appimage_dir%/}"
+}
+
 detect_antigravity_app() {
   local host_os
   local detected=""
   local candidate
+  local candidate_name
+  local brew_appimage_path=""
 
   host_os="$(uname -s)"
   case "$host_os" in
@@ -564,20 +620,30 @@ detect_antigravity_app() {
       done
       ;;
     Linux)
-      if detected="$(command -v antigravity 2>/dev/null)" &&
-        [[ -f "$detected" && -x "$detected" ]] &&
-        ! is_antigravity_ide_binary "$detected"; then
-        printf '%s\n' "$detected"
-        return 0
-      fi
+      brew_appimage_path="$(brew_antigravity_appimage_path)"
+      for candidate_name in antigravity-app antigravity; do
+        if detected="$(command -v "$candidate_name" 2>/dev/null)" &&
+          [[ -f "$detected" && -x "$detected" ]] &&
+          { [[ "$candidate_name" == "antigravity-app" ]] || ! is_antigravity_ide_binary "$detected"; }; then
+          printf '%s\n' "$detected"
+          return 0
+        fi
+      done
       for candidate in \
+        "$brew_appimage_path" \
+        "$HOME/Applications/Antigravity.AppImage" \
+        "$HOME/.local/bin/antigravity-app" \
         "$HOME/.local/bin/antigravity" \
+        "$HOME/.local/share/antigravity/antigravity-app" \
         "$HOME/.local/share/antigravity/antigravity" \
         "$HOME/.local/share/antigravity/Antigravity" \
+        "/opt/antigravity/antigravity-app" \
         "/opt/antigravity/antigravity" \
+        "/opt/Antigravity/antigravity-app" \
         "/opt/Antigravity/antigravity" \
         "/opt/Antigravity/Antigravity"; do
-        if [[ -f "$candidate" && -x "$candidate" ]] && ! is_antigravity_ide_binary "$candidate"; then
+        if [[ -f "$candidate" && -x "$candidate" ]] &&
+          { [[ "$candidate" == *.AppImage || "$candidate" == */antigravity-app ]] || ! is_antigravity_ide_binary "$candidate"; }; then
           printf '%s\n' "$candidate"
           return 0
         fi
@@ -747,6 +813,20 @@ install_antigravity_app() {
   fi
   IFS=' ' read -r platform_dir asset_name <<<"$platform_info"
 
+  if [[ "$host_os" == "Linux" ]] && command -v brew >/dev/null 2>&1; then
+    run brew install --cask antigravity
+    if "$dry_run"; then
+      printf 'would install: Antigravity App\n'
+      return
+    fi
+    if ! existing_app="$(detect_antigravity_app)"; then
+      printf 'error: Homebrew installed Antigravity cask, but the app was not detected\n' >&2
+      exit 1
+    fi
+    printf 'installed: Antigravity App (%s)\n' "$existing_app"
+    return
+  fi
+
   if "$dry_run"; then
     if [[ "$host_os" == "Darwin" ]]; then
       target_apps_dir="$HOME/Applications"
@@ -806,10 +886,12 @@ install_antigravity_app() {
     extract_dir="$agy_app_staging_dir/extract"
     mkdir -p "$extract_dir"
     tar -xzf "$archive_path" -C "$extract_dir"
-    while IFS= read -r -d '' candidate; do
-      extracted_bin="$candidate"
-      break
-    done < <(find "$extract_dir" -maxdepth 2 -type f \( -name 'antigravity' -o -name 'Antigravity' \) -print0)
+    for candidate_name in antigravity-app antigravity Antigravity; do
+      while IFS= read -r -d '' candidate; do
+        extracted_bin="$candidate"
+        break 2
+      done < <(find "$extract_dir" -maxdepth 2 -type f -name "$candidate_name" -print0)
+    done
     if [[ -z "$extracted_bin" ]]; then
       printf 'error: Antigravity executable not found in downloaded archive\n' >&2
       exit 1
@@ -947,7 +1029,12 @@ if "$install_antigravity"; then
     need_agy_app_install=true
   fi
   if { "$need_agy_cli_install" || "$need_agy_app_install"; } && ! "$dry_run"; then
-    if ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
+    use_brew_for_agy_app=false
+    if "$need_agy_app_install" && [[ "$(uname -s)" == "Linux" ]] && command -v brew >/dev/null 2>&1; then
+      use_brew_for_agy_app=true
+    fi
+    if { "$need_agy_cli_install" || { "$need_agy_app_install" && ! "$use_brew_for_agy_app"; }; } &&
+      ! command -v curl >/dev/null 2>&1 && ! command -v wget >/dev/null 2>&1; then
       printf 'error: curl or wget is required to install Antigravity\n' >&2
       exit 1
     fi
@@ -968,6 +1055,13 @@ if "$install_antigravity"; then
         fi
         if [[ -e "$HOME/Applications/Antigravity.app" || -L "$HOME/Applications/Antigravity.app" ]]; then
           printf 'error: incomplete Antigravity.app already exists at %s/Applications/Antigravity.app\n' "$HOME" >&2
+          exit 1
+        fi
+      elif "$use_brew_for_agy_app"; then
+        brew_appimage_target="$(brew_antigravity_appimage_path)"
+        if [[ -e "$brew_appimage_target" || -L "$brew_appimage_target" ]]; then
+          printf 'error: Antigravity AppImage already exists without being executable: %s\n' \
+            "$brew_appimage_target" >&2
           exit 1
         fi
       else
