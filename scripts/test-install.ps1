@@ -456,30 +456,69 @@ fast_mode = true
     ) 'Invalid Antigravity plugins root changed instructions'
 
     # Verify missing Node.js emits a usage-monitor warning without failing install.
-    Remove-Item Function:\node -ErrorAction SilentlyContinue
-    $env:GEMINI_HOME = $testGeminiHome
+    # Run in a clean child PowerShell process so session aliases/functions cannot shadow node.
+    $nodeExts = @('', '.ps1')
+    if ($env:PATHEXT) {
+        $nodeExts += @($env:PATHEXT -split ';' | Where-Object { $_ })
+    }
+    else {
+        $nodeExts += @('.com', '.exe', '.bat', '.cmd')
+    }
+    $nodeExts = @($nodeExts | Select-Object -Unique)
     $filteredPath = @(
         ($env:PATH -split [System.IO.Path]::PathSeparator) |
             Where-Object {
                 $entry = $_.Trim().Trim('"')
-                $entry -and
-                -not (Test-Path -LiteralPath (Join-Path $entry 'node.exe') -PathType Leaf) -and
-                -not (Test-Path -LiteralPath (Join-Path $entry 'node.cmd') -PathType Leaf) -and
-                -not (Test-Path -LiteralPath (Join-Path $entry 'node') -PathType Leaf)
+                if (-not $entry) { return $false }
+                foreach ($ext in $nodeExts) {
+                    if (Test-Path -LiteralPath (Join-Path $entry "node$ext") -PathType Leaf) {
+                        return $false
+                    }
+                }
+                return $true
             }
     ) -join [System.IO.Path]::PathSeparator
-    $env:PATH = $filteredPath
-    if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-        $nodeWarnings = $null
-        & (Join-Path $repoRoot 'scripts/install.ps1') -DryRun -Antigravity -WarningVariable nodeWarnings -WarningAction SilentlyContinue | Out-Null
-        $nodeWarningText = ($nodeWarnings | ForEach-Object { $_.ToString() }) -join "`n"
-        Assert-Condition (
-            $nodeWarningText -like '*Node.js (22.5+) was not found on PATH; usage-monitor in Antigravity CLI requires node on PATH*'
-        ) 'Missing node did not emit expected usage-monitor warning'
-    }
-    $env:PATH = $previousPath
-    function global:node {
+    $missingNodeScript = Join-Path $taskTestRoot 'check-missing-node.ps1'
+    $previousInstallScriptEnv = [Environment]::GetEnvironmentVariable('TITSTACK_TEST_INSTALL_SCRIPT', 'Process')
+    [System.IO.File]::WriteAllText(
+        $missingNodeScript,
+        @'
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$existingNode = Get-Command node -ErrorAction SilentlyContinue
+if ($null -ne $existingNode) {
+    throw "Expected node to be unavailable for missing-Node test, but found: $existingNode"
+}
+$nodeWarnings = $null
+& $env:TITSTACK_TEST_INSTALL_SCRIPT -DryRun -Antigravity -WarningVariable nodeWarnings -WarningAction SilentlyContinue | Out-Null
+$nodeWarningText = ($nodeWarnings | ForEach-Object { $_.ToString() }) -join "`n"
+if ($nodeWarningText -notlike '*Node.js (22.5+) was not found on PATH; usage-monitor in Antigravity CLI requires node on PATH*') {
+    throw "Missing node did not emit expected usage-monitor warning. Got: $nodeWarningText"
+}
+'@,
+        [System.Text.UTF8Encoding]::new($false)
+    )
+    $env:GEMINI_HOME = $testGeminiHome
+    try {
+        $env:PATH = $filteredPath
+        $env:TITSTACK_TEST_INSTALL_SCRIPT = Join-Path $repoRoot 'scripts/install.ps1'
+        $psExe = (Get-Process -Id $PID).Path
+        if (-not $psExe) {
+            $psExe = if ($PSVersionTable.PSEdition -eq 'Core') { 'pwsh' } else { 'powershell' }
+        }
         $global:LASTEXITCODE = 0
+        & $psExe -NoProfile -NonInteractive -File $missingNodeScript
+        Assert-Condition ($LASTEXITCODE -eq 0) 'Missing-Node isolated check failed'
+    }
+    finally {
+        $env:PATH = $previousPath
+        if ($null -eq $previousInstallScriptEnv) {
+            Remove-Item Env:TITSTACK_TEST_INSTALL_SCRIPT -ErrorAction SilentlyContinue
+        }
+        else {
+            $env:TITSTACK_TEST_INSTALL_SCRIPT = $previousInstallScriptEnv
+        }
+        Remove-Item -LiteralPath $missingNodeScript -Force -ErrorAction SilentlyContinue
     }
 
     # Verify Antigravity CLI and Desktop App detection and automatic installation.

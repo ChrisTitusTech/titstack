@@ -868,6 +868,43 @@ EOF
         "$cdp_xdg/applications/antigravity-app.desktop" ||
         fail "installer did not patch read-only XDG_DATA_HOME desktop launcher before --"
 
+      # Bare executable names resolve via PATH for IDE detection, and quoted " -- " is never split.
+      cat >"$cdp_home/.local/share/applications/antigravity.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity IDE Bare
+Exec=antigravity %U
+Type=Application
+EOF
+      cp "$cdp_home/.local/share/applications/antigravity.desktop" "$task_test_root/cdp-ide-bare-before.desktop"
+      cat >"$cdp_xdg/applications/antigravity-app.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity App Quoted Dash
+Exec="/home/user -- apps/.local/bin/antigravity" %U
+Type=Application
+EOF
+      PATH="$cdp_ide_dir:$bootstrap_path" HOME="$cdp_home" XDG_DATA_HOME="$cdp_xdg" \
+        CODEX_HOME="$task_test_root/cdp codex" GEMINI_HOME="$task_test_root/cdp gemini" AGENTS_HOME="$task_test_root/cdp agents" \
+        "$repo_root/scripts/install.sh" --antigravity >/dev/null
+      cmp "$task_test_root/cdp-ide-bare-before.desktop" "$cdp_home/.local/share/applications/antigravity.desktop" ||
+        fail "installer modified bare-name Antigravity IDE desktop launcher resolved from PATH"
+      grep -Fqx 'Exec="/home/user -- apps/.local/bin/antigravity" --remote-debugging-port=0 %U' \
+        "$cdp_xdg/applications/antigravity-app.desktop" ||
+        fail "installer corrupted quoted executable path containing --"
+
+      # Flags after unquoted -- do not suppress CDP injection before --.
+      cat >"$cdp_xdg/applications/antigravity-app.desktop" <<'EOF'
+[Desktop Entry]
+Name=Antigravity App Post-Separator Flag
+Exec=/opt/Antigravity.AppImage -- --remote-debugging-port=9222
+Type=Application
+EOF
+      PATH="$cdp_ide_dir:$bootstrap_path" HOME="$cdp_home" XDG_DATA_HOME="$cdp_xdg" \
+        CODEX_HOME="$task_test_root/cdp codex" GEMINI_HOME="$task_test_root/cdp gemini" AGENTS_HOME="$task_test_root/cdp agents" \
+        "$repo_root/scripts/install.sh" --antigravity >/dev/null
+      grep -Fqx 'Exec=/opt/Antigravity.AppImage --remote-debugging-port=0 -- --remote-debugging-port=9222' \
+        "$cdp_xdg/applications/antigravity-app.desktop" ||
+        fail "installer skipped CDP injection because of --remote-debugging-port after unquoted --"
+
       # Custom HOMEBREW_CASK_OPTS --appimagedir (including spaces when quoted) works without Python
       # and is detected on rerun even when HOMEBREW_CASK_OPTS is unset via brew cask metadata.
       custom_appimage_dir="$task_test_root/custom apps"

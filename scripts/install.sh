@@ -1084,56 +1084,6 @@ has_antigravity_plugin() {
   return 1
 }
 
-extract_desktop_exec_bin() {
-  local cmd="$1"
-  local token=""
-  local rest="$cmd"
-  local saw_env=false
-  local skip_next=false
-
-  while [[ -n "$rest" ]]; do
-    rest="${rest#"${rest%%[![:space:]]*}"}"
-    [[ -n "$rest" ]] || break
-    if [[ "$rest" == \"* ]]; then
-      rest="${rest#\"}"
-      token="${rest%%\"*}"
-      rest="${rest#*"$token"\"}"
-    elif [[ "$rest" == \'* ]]; then
-      rest="${rest#\'}"
-      token="${rest%%\'*}"
-      rest="${rest#*"$token"\'}"
-    else
-      token="${rest%%[[:space:]]*}"
-      rest="${rest#"$token"}"
-    fi
-    if "$skip_next"; then
-      skip_next=false
-      continue
-    fi
-    if ! "$saw_env" && { [[ "$token" == "env" || "$token" == */env ]]; }; then
-      saw_env=true
-      continue
-    fi
-    if "$saw_env"; then
-      if [[ "$token" == "-u" || "$token" == "--unset" || "$token" == "-C" || "$token" == "--chdir" ]]; then
-        skip_next=true
-        continue
-      fi
-      if [[ "$token" == "--" ]]; then
-        saw_env=false
-        continue
-      fi
-      if [[ "$token" == -* || "$token" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
-        continue
-      fi
-    fi
-    [[ "$token" != -* ]] || return 1
-    printf '%s\n' "$token"
-    return 0
-  done
-  return 1
-}
-
 patch_desktop_exec_for_cdp() {
   local desktop_file="$1"
   local line
@@ -1142,7 +1092,24 @@ patch_desktop_exec_for_cdp() {
   local body
   local before
   local after
-  local exec_bin=""
+  local len
+  local pos
+  local ch
+  local tok_start
+  local quote
+  local is_quoted
+  local unquoted
+  local tok_starts=()
+  local tok_values=()
+  local tok_quoted=()
+  local saw_env
+  local skip_next
+  local bin_idx
+  local exec_bin
+  local has_cdp
+  local insert_at
+  local first_field_code_idx
+  local i
   local changed=false
   local output_lines=()
 
@@ -1154,18 +1121,146 @@ patch_desktop_exec_for_cdp() {
       body="${BASH_REMATCH[2]}"
       trimmed="${body#"${body%%[![:space:]]*}"}"
       trimmed="${trimmed%"${trimmed##*[![:space:]]}"}"
-      exec_bin="$(extract_desktop_exec_bin "$trimmed" || true)"
-      if [[ -n "$trimmed" ]] &&
-        [[ ! "$trimmed" =~ antigravity-ide ]] &&
+
+      tok_starts=()
+      tok_values=()
+      tok_quoted=()
+      len=${#trimmed}
+      pos=0
+      while ((pos < len)); do
+        while ((pos < len)) && [[ "${trimmed:pos:1}" == [[:space:]] ]]; do
+          pos=$((pos + 1))
+        done
+        ((pos < len)) || break
+        tok_start=$pos
+        quote=""
+        is_quoted=false
+        unquoted=""
+        while ((pos < len)); do
+          ch="${trimmed:pos:1}"
+          if [[ "$quote" == '"' ]]; then
+            if [[ "$ch" == "\\" ]] && ((pos + 1 < len)); then
+              pos=$((pos + 1))
+              unquoted+="${trimmed:pos:1}"
+              pos=$((pos + 1))
+            elif [[ "$ch" == '"' ]]; then
+              quote=""
+              pos=$((pos + 1))
+            else
+              unquoted+="$ch"
+              pos=$((pos + 1))
+            fi
+          elif [[ "$quote" == "'" ]]; then
+            if [[ "$ch" == "'" ]]; then
+              quote=""
+              pos=$((pos + 1))
+            else
+              unquoted+="$ch"
+              pos=$((pos + 1))
+            fi
+          else
+            if [[ "$ch" == [[:space:]] ]]; then
+              break
+            elif [[ "$ch" == '"' || "$ch" == "'" ]]; then
+              quote="$ch"
+              is_quoted=true
+              pos=$((pos + 1))
+            elif [[ "$ch" == "\\" ]] && ((pos + 1 < len)); then
+              is_quoted=true
+              pos=$((pos + 1))
+              unquoted+="${trimmed:pos:1}"
+              pos=$((pos + 1))
+            else
+              unquoted+="$ch"
+              pos=$((pos + 1))
+            fi
+          fi
+        done
+        tok_starts+=("$tok_start")
+        tok_values+=("$unquoted")
+        tok_quoted+=("$is_quoted")
+      done
+
+      saw_env=false
+      skip_next=false
+      bin_idx=-1
+      exec_bin=""
+      for ((i = 0; i < ${#tok_values[@]}; i++)); do
+        unquoted="${tok_values[$i]}"
+        if "$skip_next"; then
+          skip_next=false
+          continue
+        fi
+        if ! "$saw_env" && { [[ "$unquoted" == "env" || "$unquoted" == */env ]]; }; then
+          saw_env=true
+          continue
+        fi
+        if "$saw_env"; then
+          if [[ "$unquoted" == "-u" || "$unquoted" == "--unset" || "$unquoted" == "-C" || "$unquoted" == "--chdir" ]]; then
+            skip_next=true
+            continue
+          fi
+          if [[ "$unquoted" == "--" ]]; then
+            saw_env=false
+            continue
+          fi
+          if [[ "$unquoted" == -* || "$unquoted" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; then
+            continue
+          fi
+        fi
+        if [[ "$unquoted" != -* ]]; then
+          bin_idx=$i
+          exec_bin="$unquoted"
+        fi
+        break
+      done
+
+      if [[ -n "$exec_bin" && "$exec_bin" != */* ]]; then
+        exec_bin="$(type -P -- "$exec_bin" 2>/dev/null || true)"
+      fi
+
+      has_cdp=false
+      if ((bin_idx >= 0)); then
+        for ((i = bin_idx + 1; i < ${#tok_values[@]}; i++)); do
+          unquoted="${tok_values[$i]}"
+          if [[ "${tok_quoted[$i]}" == false && "$unquoted" == "--" ]]; then
+            break
+          fi
+          if [[ "$unquoted" == "--remote-debugging-port" || "$unquoted" == --remote-debugging-port=* ]]; then
+            has_cdp=true
+            break
+          fi
+        done
+      fi
+
+      if ((bin_idx >= 0)) &&
+        [[ "$trimmed" != *antigravity-ide* ]] &&
         { [[ -z "$exec_bin" ]] || ! is_antigravity_ide_binary "$exec_bin"; } &&
-        [[ ! "$trimmed" =~ (^|[[:space:]])--remote-debugging-port(=|[[:space:]]|$) ]]; then
-        if [[ "$trimmed" =~ ^(.*[^[:space:]])[[:space:]]+(--([[:space:]].*)?)$ ]]; then
-          before="${BASH_REMATCH[1]}"
-          after="${BASH_REMATCH[2]}"
-          line="${prefix}${before} --remote-debugging-port=0 ${after}"
-        elif [[ "$trimmed" =~ ^(.*[^[:space:]])[[:space:]]+(%[fFuUdDnNickvm]([[:space:]]+%[fFuUdDnNickvm])*)$ ]]; then
-          before="${BASH_REMATCH[1]}"
-          after="${BASH_REMATCH[2]}"
+        ! "$has_cdp"; then
+        insert_at=-1
+        for ((i = bin_idx + 1; i < ${#tok_values[@]}; i++)); do
+          if [[ "${tok_quoted[$i]}" == false && "${tok_values[$i]}" == "--" ]]; then
+            insert_at="${tok_starts[$i]}"
+            break
+          fi
+        done
+        if ((insert_at < 0)); then
+          first_field_code_idx=-1
+          for ((i = ${#tok_values[@]} - 1; i > bin_idx; i--)); do
+            if [[ "${tok_quoted[$i]}" == false && "${tok_values[$i]}" =~ ^%[fFuUdDnNickvm]$ ]]; then
+              first_field_code_idx=$i
+            else
+              break
+            fi
+          done
+          if ((first_field_code_idx >= 0)); then
+            insert_at="${tok_starts[$first_field_code_idx]}"
+          fi
+        fi
+        if ((insert_at >= 0)); then
+          before="${trimmed:0:insert_at}"
+          before="${before%"${before##*[![:space:]]}"}"
+          after="${trimmed:insert_at}"
           line="${prefix}${before} --remote-debugging-port=0 ${after}"
         else
           line="${prefix}${trimmed} --remote-debugging-port=0"
